@@ -1,0 +1,55 @@
+from pydantic import BaseModel
+
+class UserSchema(BaseModel):
+    username: str
+    email: str
+    password: str
+    first_name: str | None = None
+    middle_name: str | None = None
+    last_name: str | None = None
+    status: int | None = None
+    role: int | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    last_login: str | None = None
+    address: str | None = None
+    phone_number: str | None = None
+    profile_picture: str | None = None
+    city: int | None = None
+    state: int | None = None
+    country: int | None = None
+    pincode: int | None = None
+    created_by: int | None = None
+    updated_by: int | None = None
+    aadhaar_number: str | None = None
+    pan_number: str | None = None
+    institute_id: int | None = None
+    rte: int | None = None
+    dob: str | None = None
+    gender: str | None = None
+    blood_group: str | None = None
+    caste: str | None = None
+    religion: str | None = None
+    guardian_name: str | None = None
+    guardian_phone_number: str | None = None
+    guardian_email: str | None = None
+    guardian_relation: str | None = None
+
+    model_config = {
+        "from_attributes": True
+    }
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+class LoginResponse(BaseModel):
+    token: str
+    message: str
+    user : UserSchema
+
+class LogoutRequest(BaseModel):
+    token: str
+
+class LogoutResponse(BaseModel):
+    message: str
