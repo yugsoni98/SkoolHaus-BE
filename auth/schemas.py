@@ -1,3 +1,4 @@
+from datetime import datetime
 from pydantic import BaseModel
 
 class UserSchema(BaseModel):
@@ -9,9 +10,9 @@ class UserSchema(BaseModel):
     last_name: str | None = None
     status: int | None = None
     role: int | None = None
-    created_at: str | None = None
-    updated_at: str | None = None
-    last_login: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    last_login: datetime | None = None
     address: str | None = None
     phone_number: str | None = None
     profile_picture: str | None = None
