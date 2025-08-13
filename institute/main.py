@@ -1,5 +1,5 @@
 from fastapi import FastAPI
-from institute.apis import router as institute_router
+from institute.apis import institute_router
 
 app = FastAPI()
 
