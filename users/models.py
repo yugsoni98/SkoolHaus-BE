@@ -39,3 +39,4 @@ class Users(Base):
     guardian_phone_number = Column(String(20), nullable=True)
     guardian_email = Column(String(255), nullable=True)
     guardian_relation = Column(String(50), nullable=True)
+    login_flag = Column(SmallInteger, default=0)
