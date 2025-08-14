@@ -37,7 +37,6 @@ institute_router.add_api_route(
     "/add_module",
     AddModuleView(),
     methods=["POST"],
-    response_model=AddModuleSchema
 )
 
 class AddSubModuleView:
@@ -74,7 +73,6 @@ institute_router.add_api_route(
     "/add_sub_module",
     AddSubModuleView(),
     methods=["POST"],
-    response_model=AddSubModuleSchema
 )
 
 class AddRoleView:
@@ -105,7 +103,6 @@ institute_router.add_api_route(
     "/add_role",
     AddRoleView(),
     methods=["POST"],
-    response_model=AddRoleSchema
 )
 
 class AddInstituteView:
@@ -168,5 +165,4 @@ institute_router.add_api_route(
     "/add_institute",
     AddInstituteView(),
     methods=["POST"],
-    response_model=AddInstituteSchema
 )
