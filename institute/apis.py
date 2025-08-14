@@ -15,7 +15,7 @@ class AddModuleView:
         self.db = db
 
     async def __call__(self, module: AddModuleSchema):
-        return self.add_module(module)
+        return await self.add_module(module)
 
     def add_module(self, module: AddModuleSchema):
         try:
@@ -44,7 +44,7 @@ class AddSubModuleView:
         self.db = db
 
     async def __call__(self, sub_module: AddSubModuleSchema):
-        return self.add_sub_module(sub_module)
+        return await self.add_sub_module(sub_module)
 
     def add_sub_module(self, sub_module: AddSubModuleSchema):
         try:
@@ -80,7 +80,7 @@ class AddRoleView:
         self.db = db
 
     async def __call__(self, role: AddRoleSchema):
-        return self.add_role(role)
+        return await self.add_role(role)
 
     def add_role(self, role: AddRoleSchema):
         try:
@@ -110,7 +110,7 @@ class AddInstituteView:
         self.db = db
 
     async def __call__(self, institute: AddInstituteSchema):
-        return self.add_institute(institute)
+        return await self.add_institute(institute)
 
     def add_institute(self, institute: AddInstituteSchema):
         try:
