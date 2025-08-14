@@ -16,6 +16,14 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
         user = db.query(Users).filter(Users.username == request.username).first()
         if not user or not verify_password(request.password, user.password):
             return JSONResponse(status_code=401, content={"detail": "Invalid credentials"})
+        already_logged_in = db.query(LoginInfo).filter(LoginInfo.user_id == user.id, LoginInfo.is_active == 1)
+        if already_logged_in:
+            for session in already_logged_in.all():
+                # Deactivate previous login session
+                session.is_active = 0
+                db.add(session)
+            # db.commit()
+
         login_info = LoginInfo(
             user_id=user.id,
             # ipaddress=request.client.host,
