@@ -43,6 +43,7 @@ class Institute(Base):
     prefix = Column(String(10), nullable=True)
     logo = Column(String(255), nullable=True)
     website = Column(String(255), nullable=True)
+    established_year = Column(Integer, nullable=True)
 
     def create_admin(self, session):
         username = f"{self.name.replace(' ', '_').lower()[0:5]}_admin_{self.id}"
