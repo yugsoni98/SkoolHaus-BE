@@ -2,12 +2,13 @@ import base64
 import datetime
 from pathlib import Path
 import traceback
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from institute.models import Modules, SubModules, Roles, Institute
 from institute.schemas import AddInstituteSchema, AddModuleSchema, AddSubModuleSchema, AddRoleSchema
 from institute.db import get_db
+from core.decorators import authenticate_request
 
 institute_router = APIRouter()
 @institute_router.post("/add_module")
@@ -29,7 +30,8 @@ def add_module(module: AddModuleSchema, db: Session = Depends(get_db)):
         )
 
 @institute_router.get("/get_modules")
-async def get_modules(db: Session = Depends(get_db)):
+@authenticate_request
+async def get_modules(request: Request, db: Session = Depends(get_db), current_user=None):
     try:
         modules = db.query(Modules)
         if not modules:
@@ -79,7 +81,8 @@ def add_sub_module(sub_module: AddSubModuleSchema, db: Session = Depends(get_db)
         )
 
 @institute_router.get("/get_sub_modules")
-async def get_sub_modules(db: Session = Depends(get_db)):
+@authenticate_request
+async def get_sub_modules(request: Request, db: Session = Depends(get_db), current_user=None):
     try:
         sub_modules = db.query(SubModules)
         if not sub_modules:

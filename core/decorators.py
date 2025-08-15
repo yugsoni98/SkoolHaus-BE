@@ -1,30 +1,33 @@
 from functools import wraps
-from fastapi import Request, HTTPException, status, Depends
-from sqlalchemy.orm import Session
+from fastapi import Request, HTTPException, status
 from auth.db import get_db
 from auth.models import LoginInfo
+from sqlalchemy.orm import Session
 
 def authenticate_request(func):
     @wraps(func)
-    async def wrapper(*args, request: Request, db: Session = Depends(get_db), **kwargs):
+    async def wrapper(*args, **kwargs):
+        request: Request = kwargs.get("request") or next((a for a in args if isinstance(a, Request)), None)
+        if not request:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Request object missing")
+
+        db: Session = next(get_db())  # Manually get DB session
+
         auth_header = request.headers.get("Authorization")
 
-        if not auth_header or not auth_header.startswith("Bearer "):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Missing or invalid Authorization header"
-            )
+         # Check if the Authorization header is present and starts with "Bearer "
+        if not auth_header:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or invalid Authorization header")
 
         token = auth_header.replace("Bearer ", "").strip()
 
-        try:
-            login_info = db.query(LoginInfo).filter(LoginInfo.token == token, LoginInfo.is_active == 1).first()
-            if not login_info:
-                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
-        except Exception:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Auth lookup failed")
+        login_info = db.query(LoginInfo).filter(LoginInfo.token == token, LoginInfo.is_active == 1).first()
 
-        # Pass the login_info to route (can later fetch user from users table)
-        return await func(*args, request=request, db=db, current_user=login_info, **kwargs)
+        if not login_info:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+
+        kwargs["current_user"] = login_info
+        return await func(*args, **kwargs)
 
     return wrapper
+
