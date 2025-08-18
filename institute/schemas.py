@@ -33,9 +33,16 @@ class AddSubModuleSchema(BaseModel):
 class AddRoleSchema(BaseModel):
     name: str
     institute_id: int = 0
-    module_ids: str | None = None
-    sub_module_ids: str | None = None
     status: int = 1
+
+    model_config = {
+        "from_attributes": True
+    }
+
+class AddRolePermissionSchema(BaseModel):
+    role_id: int
+    module_ids: str
+    sub_module_ids: str
 
     model_config = {
         "from_attributes": True

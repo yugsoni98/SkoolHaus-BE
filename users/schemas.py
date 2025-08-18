@@ -1,5 +1,6 @@
-from datetime import datetime
+from datetime import datetime, date
 from pydantic import BaseModel
+from typing import Optional
 
 class UserSchema(BaseModel):
     username: str
@@ -25,16 +26,12 @@ class UserSchema(BaseModel):
     aadhaar_number: str | None = None
     pan_number: str | None = None
     institute_id: int | None = None
-    rte: int | None = None
-    dob: str | None = None
+    dob: Optional[date]
     gender: str | None = None
     blood_group: str | None = None
     caste: str | None = None
     religion: str | None = None
-    guardian_name: str | None = None
-    guardian_phone_number: str | None = None
-    guardian_email: str | None = None
-    guardian_relation: str | None = None
+
 
     model_config = {
         "from_attributes": True

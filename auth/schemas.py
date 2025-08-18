@@ -1,5 +1,16 @@
-from datetime import datetime
+from datetime import datetime, date
 from pydantic import BaseModel
+from typing import List, Optional
+
+class SubModuleSchema(BaseModel):
+    id: int
+    name: str
+
+class ModuleSchema(BaseModel):
+    module_id: str
+    module_name: str
+    sub_modules: List[SubModuleSchema]
+
 
 class UserSchema(BaseModel):
     username: str
@@ -26,7 +37,7 @@ class UserSchema(BaseModel):
     pan_number: str | None = None
     institute_id: int | None = None
     rte: int | None = None
-    dob: str | None = None
+    dob: Optional[date]
     gender: str | None = None
     blood_group: str | None = None
     caste: str | None = None
@@ -48,6 +59,7 @@ class LoginResponse(BaseModel):
     token: str
     message: str
     user : UserSchema
+    permissions: list[ModuleSchema] = []
 
 class LogoutRequest(BaseModel):
     token: str

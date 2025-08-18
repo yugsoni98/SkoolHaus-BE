@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from auth.models import LoginInfo
+from institute.models import Modules, RolePermission, SubModules
 from users.models import Users
 from auth.schemas import LoginRequest, LoginResponse, LogoutRequest, LogoutResponse, UserSchema
 from core.utils import verify_password
@@ -35,8 +36,41 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
         db.add(user)
         db.add(login_info)
         db.commit()
+        
         #permission and role check will be added here infuture
-        return LoginResponse(token=login_info.token, message="Login successful", user=UserSchema.model_validate(user))
+        permission_list = []
+        all_role_permission = db.query(RolePermission).filter(RolePermission.role_id == user.role).first()
+        if all_role_permission:
+            all_module_list = all_role_permission.module_ids.split(",") if all_role_permission.module_ids else []
+            all_module_dict = {mod.id: mod.name for mod in db.query(Modules).filter(Modules.id.in_(all_module_list)).all()}
+            all_sub_module_list = all_role_permission.sub_module_ids.split(",") if all_role_permission.sub_module_ids else []
+            all_sub_module = db.query(SubModules).filter(SubModules.id.in_(all_sub_module_list)).all()
+            all_sub_module_dict = {sub.module_id: [] for sub in all_sub_module}
+            for sub in all_sub_module:
+                all_sub_module_dict[sub.module_id].append(sub)
+            for i in all_module_list:
+                module_name = all_module_dict.get(int(i))
+                permission_list.append({
+                    "module_id": i,
+                    "module_name": module_name,
+                    "sub_modules": [{
+                        "id": sub.id,
+                        "name": sub.name
+                    } for sub in all_sub_module_dict.get(int(i), [])]
+                })
+
+        # return JSONResponse(status_code=200, content={"permissions": permission_list,
+        #                                               "token": login_info.token,
+        #                                               "user": UserSchema.model_validate(user).dict(),
+        #                                               "message": "Login successful"
+        #                                           })
+        return {
+            "permissions": permission_list,
+            "token": login_info.token,
+            "user": UserSchema.model_validate(user),
+            "message": "Login successful"
+        }
+        # return LoginResponse(token=login_info.token, message="Login successful", user=UserSchema.model_validate(user))
     except Exception as e:
         print(traceback.format_exc())
         db.rollback()

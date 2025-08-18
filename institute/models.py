@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime
+from sqlalchemy import Column, Integer, String, DateTime, UniqueConstraint
 import datetime
 import secrets
 from institute.db import Base
@@ -17,16 +17,36 @@ class SubModules(Base):
     module_id = Column(Integer, nullable=False)
     name = Column(String(100), unique=True, nullable=False)
 
-class Roles(Base):
+class Role(Base):
     __tablename__ = "roles"
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), unique=True, nullable=False)
     institute_id = Column(Integer, nullable=False, default=0)
-    module_ids = Column(String(255), nullable=True)
-    sub_module_ids = Column(String(255), nullable=True)
     status = Column(Integer, default=1)
 
+class RolePermission(Base):
+    __tablename__ = "role_permission"
+
+    id = Column(Integer, primary_key=True, index=True)
+    role_id = Column(Integer, nullable=False)
+    module_ids = Column(String(255), nullable=False)
+    sub_module_ids = Column(String(255), nullable=False)
+    institute_id = Column(Integer, nullable=False)
+    status = Column(Integer, default=1)
+    created_by = Column(Integer, nullable=False)
+    updated_by = Column(Integer, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.now)
+    updated_at = Column(DateTime, default=datetime.datetime.now, onupdate=datetime.datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "role_id", "module_ids", "sub_module_ids", "institute_id", "status",
+            name="uq_role_permission"
+        ),
+    )
+
+    
 class Institute(Base):
     __tablename__ = "institutes"
 
@@ -37,6 +57,8 @@ class Institute(Base):
     email = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.now)
     updated_at = Column(DateTime, default=datetime.datetime.now, onupdate=datetime.datetime.now)
+    created_by = Column(Integer, nullable=True)
+    updated_by = Column(Integer, nullable=True)
     module_ids = Column(String(255), nullable=True)
     type = Column(Integer, default=0)  # 0 for school, 1 for college
     status = Column(Integer, default=1)
@@ -63,5 +85,22 @@ class Institute(Base):
         session.refresh(admin)
         return admin
     
+    def setup_role_permission(self,session):
+        all_modules = self.module_ids.split(",") if self.module_ids else []
 
-    
+        all_sub_modules = session.query(SubModules).filter(SubModules.module_id.in_(all_modules))
+        role_permission = RolePermission(
+            role_id=2,  # Assuming 2 is the admin role
+            module_ids=",".join(all_modules),
+            sub_module_ids=",".join([str(sub.id) for sub in all_sub_modules]),
+            institute_id=self.id,
+            status=1,
+            created_by=0,  # Assuming system user
+            updated_by=0  # Assuming system user
+
+        )
+
+        session.add(role_permission)
+        session.commit()
+        session.refresh(role_permission)
+        return role_permission
