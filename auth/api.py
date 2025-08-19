@@ -36,10 +36,11 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
         db.add(user)
         db.add(login_info)
         db.commit()
+        ins_id = user.institute_id
         
         #permission and role check will be added here infuture
         permission_list = []
-        all_role_permission = db.query(RolePermission).filter(RolePermission.role_id == user.role).first()
+        all_role_permission = db.query(RolePermission).filter(RolePermission.role_id == user.role, RolePermission.institute_id == ins_id).first()
         if all_role_permission:
             all_module_list = all_role_permission.module_ids.split(",") if all_role_permission.module_ids else []
             all_module_dict = {mod.id: mod.name for mod in db.query(Modules).filter(Modules.id.in_(all_module_list)).all()}
