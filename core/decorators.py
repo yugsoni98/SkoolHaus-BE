@@ -3,6 +3,7 @@ from fastapi import Request, HTTPException, status
 from auth.db import get_db
 from auth.models import LoginInfo
 from sqlalchemy.orm import Session
+from users.models import Users
 
 def authenticate_request(func):
     @wraps(func)
@@ -19,14 +20,14 @@ def authenticate_request(func):
         if not auth_header:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or invalid Authorization header")
 
-        token = auth_header.replace("Bearer ", "").strip()
+        token = auth_header.replace("Bearer ", "").strip().strip('"')
 
         login_info = db.query(LoginInfo).filter(LoginInfo.token == token, LoginInfo.is_active == 1).first()
-
         if not login_info:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
 
-        kwargs["current_user"] = login_info
+        current_user = db.query(Users).filter(Users.id == login_info.user_id).first()
+        kwargs["current_user"] = current_user
         return await func(*args, **kwargs)
 
     return wrapper

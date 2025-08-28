@@ -1,0 +1,103 @@
+import traceback
+from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
+from academic_year.models import *
+from institute.models import Modules, RolePermission, SubModules
+from users.models import Users
+from academic_year.schemas import *
+from academic_year.db import get_db
+from core.decorators import authenticate_request
+from typing import List
+from datetime import datetime
+
+router = APIRouter()
+
+@router.post("/add_academic_year")
+@authenticate_request
+async def add_academic_year(request: Request, acadmic_year_req: AddAcademicYearRequest, db: Session = Depends(get_db), current_user=None):
+
+    try:
+        if acadmic_year_req.id:
+            existing_acadmic_year = db.query(AcademicYear).filter(AcademicYear.id == acadmic_year_req.id).first()
+            if not existing_acadmic_year:
+                return JSONResponse(
+                    status_code=404,
+                    content={"message": "Academic year not found"}
+                )
+            if acadmic_year_req.status == 0:
+                existing_acadmic_year.status = 0
+                db.add(existing_acadmic_year)
+                db.commit()
+                db.refresh(existing_acadmic_year)
+                return {"message": "Academic year deleted successfully", "data": existing_acadmic_year}
+            
+            if existing_acadmic_year.start_date > acadmic_year_req.end_date:
+                return JSONResponse(
+                    status_code=400,
+                    content={"message": "Start date cannot be after end date"}
+                )
+            existing_acadmic_year.end_date = acadmic_year_req.end_date
+            academic_name = f"{existing_acadmic_year.start_date.year}-{existing_acadmic_year.end_date.year}"
+            existing_acadmic_year.name = academic_name
+            existing_acadmic_year.updated_by = current_user.id
+            existing_acadmic_year.updated_at = datetime.now()
+            db.add(existing_acadmic_year)
+            db.commit()
+            db.refresh(existing_acadmic_year)
+            return {"message": "Academic year updated successfully", "data": existing_acadmic_year}
+        created_by = current_user.id
+        start_date = acadmic_year_req.start_date
+        end_date = acadmic_year_req.end_date
+        start_year = start_date.year
+        end_year = end_date.year
+        academic_name = f"{start_year}-{end_year}"
+        acadmic_year = AcademicYear(
+            name=academic_name,
+            start_date=start_date,
+            end_date=end_date,
+            status=1,
+            institute_id=current_user.institute_id,
+            created_by=created_by,
+            updated_by=created_by
+        )
+
+        db.add(acadmic_year)
+        db.commit()
+        db.refresh(acadmic_year)
+        return {"message": "Academic year created successfully", "data": acadmic_year}
+    except Exception as e:
+        print(traceback.print_exc())
+        raise HTTPException(status_code=500, detail="Internal Server Error")
+
+@router.get("/get_acadmic_year",response_model=List[AcademicYearResponse])
+@authenticate_request
+async def get_academic_year(request: Request, db: Session = Depends(get_db), current_user=None):
+    try:
+        acadmic_year = db.query(AcademicYear).filter(AcademicYear.institute_id == current_user.institute_id, AcademicYear.status == 1).all()
+        if not acadmic_year:
+            return JSONResponse(
+                status_code=404,
+                content={"message": "Academic year not found"}
+            )
+        all_data = []
+        for data in acadmic_year:
+            academic_year_data = {
+                "id": data.id,
+                "name": data.name,
+                "start_date": data.start_date,
+                "end_date": data.end_date,
+                "status": data.status,
+                "institute_id": data.institute_id,
+                "created_at": data.created_at,
+                "updated_at": data.updated_at,
+                "created_by": data.created_by,
+                "updated_by": data.updated_by
+            }
+            all_data.append(academic_year_data)
+            
+        # return {"message": "Academic year fetched successfully", "data": all_data}
+        return all_data
+    except Exception as e:
+        print(traceback.print_exc())
+        raise HTTPException(status_code=500, detail="Internal Server Error")

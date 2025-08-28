@@ -60,6 +60,7 @@ class LoginResponse(BaseModel):
     message: str
     user : UserSchema
     permissions: list[ModuleSchema] = []
+    acadmic_year_flag: int
 
 class LogoutRequest(BaseModel):
     token: str

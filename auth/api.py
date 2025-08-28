@@ -8,6 +8,7 @@ from users.models import Users
 from auth.schemas import LoginRequest, LoginResponse, LogoutRequest, LogoutResponse, UserSchema
 from core.utils import verify_password
 from auth.db import get_db
+from academic_year.models import AcademicYear
 
 router = APIRouter()
 
@@ -37,7 +38,10 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
         db.add(login_info)
         db.commit()
         ins_id = user.institute_id
-        
+        acadmic_year = db.query(AcademicYear).filter(AcademicYear.institute_id == ins_id, AcademicYear.status == 1).first()
+        acadmic_year_flag = 0
+        if acadmic_year:
+            acadmic_year_flag = 1
         #permission and role check will be added here infuture
         permission_list = []
         all_role_permission = db.query(RolePermission).filter(RolePermission.role_id == user.role, RolePermission.institute_id == ins_id).first()
@@ -69,7 +73,8 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
             "permissions": permission_list,
             "token": login_info.token,
             "user": UserSchema.model_validate(user),
-            "message": "Login successful"
+            "message": "Login successful",
+            "acadmic_year_flag": acadmic_year_flag
         }
         # return LoginResponse(token=login_info.token, message="Login successful", user=UserSchema.model_validate(user))
     except Exception as e:

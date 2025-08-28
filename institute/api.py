@@ -16,6 +16,20 @@ institute_router = APIRouter()
 @authenticate_request
 def add_module(request: Request, module: AddModuleSchema, db: Session = Depends(get_db), current_user=None):
     try:
+        if module.id:
+            existing_module = db.query(Modules).filter(Modules.id == module.id).first()
+            if not existing_module:
+                return JSONResponse(
+                    status_code=404,
+                    content={"message": "Module not found"}
+                )
+            existing_module.name = module.name
+            db.commit()
+            db.refresh(existing_module)
+            return JSONResponse(
+                status_code=200,
+                content={"message": "Module updated successfully"}
+            )
         new_module = Modules(**module.model_dump())
         db.add(new_module)
         db.commit()
@@ -62,6 +76,26 @@ async def get_modules(request: Request, db: Session = Depends(get_db), current_u
 @authenticate_request
 def add_sub_module(request: Request, sub_module: AddSubModuleSchema, db: Session = Depends(get_db), current_user=None):
     try:
+        if sub_module.id:
+            existing_sub_module = db.query(SubModules).filter(SubModules.id == sub_module.id).first()
+            if not existing_sub_module:
+                return JSONResponse(
+                    status_code=404,
+                    content={"message": "Sub-module not found"}
+                )
+            if not db.query(Modules).filter(Modules.id == sub_module.module_id).first():
+                return JSONResponse(
+                    status_code=400,
+                    content={"message": "Invalid Module", "error": "Module with given ID does not exist"}
+                )
+            existing_sub_module.name = sub_module.name
+            existing_sub_module.module_id = sub_module.module_id
+            db.commit()
+            db.refresh(existing_sub_module)
+            return JSONResponse(
+                status_code=200,
+                content={"message": "Sub-module updated successfully"}
+            )
         module_id = sub_module.module_id
         if not db.query(Modules).filter(Modules.id == module_id).first():
             return JSONResponse(
@@ -120,6 +154,25 @@ async def get_sub_modules(request: Request, db: Session = Depends(get_db), curre
 @authenticate_request
 def add_role(request: Request, role: AddRoleSchema, db: Session = Depends(get_db), current_user=None):
     try:
+        if role.id:
+            existing_role = db.query(Role).filter(Role.id == role.id).first()
+            if not existing_role:
+                return JSONResponse(
+                    status_code=404,
+                    content={"message": "Role not found"}
+                )
+            existing_role.name = role.name
+            existing_role.status = role.status
+            if role.status == 0:
+                res = {"message": "Role deleted successfully"}
+            else:
+                res = {"message": "Role updated successfully"}
+            db.commit()
+            db.refresh(existing_role)
+            return JSONResponse(
+                status_code=200,
+                content=res
+            )
         new_role = Role(**role.model_dump())
         db.add(new_role)
         db.commit()
@@ -170,6 +223,7 @@ def get_roles(request: Request, db: Session = Depends(get_db), current_user=None
 @authenticate_request
 def add_role_permission(request: Request, role_permission: AddRolePermissionSchema, db: Session = Depends(get_db), current_user=None):
     try:
+        update_flag = True
         role = db.query(Role).filter(Role.id == role_permission.role_id).first()
         if not role:
             return JSONResponse(
@@ -182,7 +236,17 @@ def add_role_permission(request: Request, role_permission: AddRolePermissionSche
             RolePermission.institute_id == current_user.institute_id
         ).first()
 
+        if add_role_permission and role_permission.status == 0:
+            add_role_permission.status = 0
+            db.add(add_role_permission)
+            db.commit()
+            db.refresh(add_role_permission)
+            return JSONResponse(
+                status_code=200,
+                content={"message": "Role permission deleted successfully"}
+            )
         if not add_role_permission:
+            update_flag = False
             add_role_permission = RolePermission()
 
         if module_ids:
@@ -216,12 +280,20 @@ def add_role_permission(request: Request, role_permission: AddRolePermissionSche
         if add_role_permission.created_by is None:
             add_role_permission.created_by = current_user.id
         add_role_permission.updated_by = current_user.id
+        add_role_permission.status = 1
 
+        db.add(add_role_permission)
         db.commit()
-        return JSONResponse(
-            status_code=200,
-            content={"message": "Role permissions updated successfully"}
-        )
+        if update_flag:
+            return JSONResponse(
+                status_code=200,
+                content={"message": "Role permissions updated successfully"}
+            )
+        else:
+            return JSONResponse(
+                status_code=201,
+                content={"message": "Role permissions created successfully"}
+            )
     except Exception as e:
         db.rollback()
         return JSONResponse(
