@@ -14,3 +14,15 @@ class Course(Base):
     updated_by = Column(Integer, nullable=False)
     institute_id = Column(Integer, nullable=False)
     status = Column(Integer, default=1)
+
+class Section(Base):
+    __tablename__ = "section"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.now)
+    updated_at = Column(DateTime, default=datetime.datetime.now, onupdate=datetime.datetime.now)
+    created_by = Column(Integer, nullable=False)
+    updated_by = Column(Integer, nullable=False)
+    institute_id = Column(Integer, nullable=False)
+    status = Column(Integer, default=1)
