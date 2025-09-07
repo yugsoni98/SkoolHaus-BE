@@ -2,6 +2,7 @@ import math
 import traceback
 from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from academic_year.models import AcademicYear
 from core.utils import build_full_name
@@ -52,7 +53,7 @@ def create_course(request: Request, addCourse: AddCourseSchema, db: Session = De
 @authenticate_request
 def get_courses(
     request: Request,
-    courseReq: CourseGetSchema,
+    courseReq: PaginationGetSchema,
     db: Session = Depends(get_db),
     current_user=None,
 ):
@@ -131,7 +132,7 @@ def get_courses(
 @authenticate_request
 def add_section(request: Request, section: AddSectionSchema, db: Session = Depends(get_db), current_user=None):
     try:
-        course_id = section.course_id
+        course_id = section.courses
         course_ids_set = set(course_id)
         if len(course_id) == 0:
             return JSONResponse(status_code=400, content={"message": "Course is required"})
@@ -155,12 +156,27 @@ def add_section(request: Request, section: AddSectionSchema, db: Session = Depen
             db.refresh(sec)
             return JSONResponse(status_code=200, content={"message": "Section updated successfully", "section": sec})
 
-        existing_courses = db.query(Course.id).filter(Course.id.in_(course_ids_set), Course.institute_id == ins_id, Course.status == 1).scalars().all()
-        missing_id = course_ids_set - set(existing_courses)
+        # existing_courses = db.query(Course.id).filter(Course.id.in_(course_ids_set), Course.institute_id == ins_id, Course.status == 1).scalars().all()
 
+        existing_courses = db.execute(
+            select(Course.id, Course.name).where(
+                Course.id.in_(course_ids_set),
+                Course.institute_id == ins_id,
+                Course.status == 1
+            )
+        ).all()
+        existing_courses_id = {course.id for course in existing_courses}
+        missing_id = course_ids_set - set(existing_courses_id)
+        course_name_dict = {course.id: course.name for course in existing_courses}
         if missing_id:
             return JSONResponse(status_code=404, content={"message": "Courses not found", "missing_ids": list(missing_id)})
-
+        section_already_exists = db.query(Section).filter(Section.name == section.name.upper(), Section.course_id.in_(course_ids_set), Section.institute_id == ins_id, Section.status == 1).first()
+        
+        if section_already_exists:
+            course_name = course_name_dict.get(section_already_exists.course_id)
+            if not course_name:
+                course_name = db.execute(select(Course.name).where(Course.id == section_already_exists.course_id)).scalar_one_or_none()
+            return JSONResponse(status_code=400, content={"message": "Course {} already has a section with the name {}".format(course_name, section.name)})
         for course in course_ids_set:
             new_section = Section(
                 name=section.name.upper(),
@@ -173,8 +189,86 @@ def add_section(request: Request, section: AddSectionSchema, db: Session = Depen
             )
             db.add(new_section)
         db.commit()
-        return JSONResponse(status_code=201, content={"message": "Section created successfully", "section": new_section})
+        return JSONResponse(status_code=201, content={"message": "Section created successfully"})
     except Exception as e:
         db.rollback()
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"message": "Internal Server Error", "error": str(e)})
+    
+
+@course_router.post('/get_section', response_model=SectionListResponse)
+@authenticate_request
+async def get_sections(request: Request, sectionReq: PaginationGetSchema, db: Session = Depends(get_db), current_user=None):
+    try:
+        page_no = sectionReq.page
+        page_limit = sectionReq.limit
+        ins_id = current_user.institute_id
+
+        query = (
+            db.query(Section)
+            .filter(
+                Section.institute_id == ins_id,
+                Section.status == 1,
+                Section.academic_year == current_user.academic_year,
+            )
+        )
+
+        total_section = query.count()
+        sections = (
+            query.offset((page_no - 1) * page_limit)
+            .limit(page_limit)
+            .all()
+        )
+
+        all_user_ids = {
+            section.created_by for section in sections
+        }.union({section.updated_by for section in sections})
+        all_ac_year_ids = {section.academic_year for section in sections}
+        all_course_ids = {section.course_id for section in sections}
+
+        ac_map = {ac.id: ac.name for ac in db.query(AcademicYear.id, AcademicYear.name).filter(AcademicYear.id.in_(all_ac_year_ids)).all()}
+
+        course_map = {course.id: course.name for course in db.query(Course.id, Course.name).filter(Course.id.in_(all_course_ids)).all()}
+
+        user_map = {
+            user.id: {
+                "first_name": user.first_name,
+                "middle_name": user.middle_name,
+                "last_name": user.last_name,
+            }
+            for user in db.query(
+                Users.id, Users.first_name, Users.middle_name, Users.last_name
+            )
+            .filter(Users.id.in_(all_user_ids))
+            .all()
+        }
+
+        all_data = []
+        for section in sections:
+            created_by_name = build_full_name(user_map.get(section.created_by))
+            updated_by_name = build_full_name(user_map.get(section.updated_by))
+            academic_year_name = ac_map.get(section.academic_year)
+            course_name = course_map.get(section.course_id)
+
+            all_data.append(
+                {
+                    "id": section.id,
+                    "name": section.name,
+                    "created_by": section.created_by,
+                    "created_by_name": created_by_name,
+                    "updated_by": section.updated_by,
+                    "updated_by_name": updated_by_name,
+                    "institute_id": section.institute_id,
+                    "status": section.status,
+                    "created_at": str(section.created_at),
+                    "updated_at": str(section.updated_at),
+                    "academic_year_id": section.academic_year,
+                    "academic_year_name": academic_year_name,
+                    "course_id": section.course_id,
+                    "course_name": course_name,
+                }
+            )
+        return JSONResponse(status_code=200, content={"data": all_data, "total": math.ceil(total_section / page_limit)})
+    except Exception as e:
         traceback.print_exc()
         return JSONResponse(status_code=500, content={"message": "Internal Server Error", "error": str(e)})

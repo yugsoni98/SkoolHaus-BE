@@ -33,7 +33,7 @@ class CourseDropDownResponseSchema(BaseModel):
     message: str
     courses: List[CourseDropDownSchema]
 
-class CourseGetSchema(BaseModel):
+class PaginationGetSchema(BaseModel):
     page: int = 1
     limit: int = 10
     subtag: str | None
