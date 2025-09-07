@@ -112,6 +112,7 @@ def change_password(request:Request,change_password: ChangePasswordRequest, db: 
             return JSONResponse(status_code=401, content={"detail": "Invalid old password"})
 
         user.password = hash_password(change_password.new_password)
+        user.login_flag = 1
         db.add(user)
         db.commit()
         return ChangePasswordResponse(message="Password changed successfully")
