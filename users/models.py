@@ -35,3 +35,4 @@ class Users(Base):
     caste = Column(String(50), nullable=True)
     religion = Column(String(50), nullable=True)
     login_flag = Column(SmallInteger, default=0)
+    academic_year = Column(Integer, nullable=False)

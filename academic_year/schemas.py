@@ -19,3 +19,6 @@ class AcademicYearResponse(BaseModel):
     updated_at: datetime
     created_by: int
     updated_by: int
+
+class ChangeAcademicYearRequest(BaseModel):
+    id: int

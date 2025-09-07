@@ -46,6 +46,8 @@ class UserSchema(BaseModel):
     guardian_phone_number: str | None = None
     guardian_email: str | None = None
     guardian_relation: str | None = None
+    academic_year: int | None = None
+    login_flag: int | None = None
 
     model_config = {
         "from_attributes": True
@@ -66,4 +68,12 @@ class LogoutRequest(BaseModel):
     token: str
 
 class LogoutResponse(BaseModel):
+    message: str
+
+
+class ChangePasswordRequest(BaseModel):
+    old_password: str
+    new_password: str
+
+class ChangePasswordResponse(BaseModel):
     message: str

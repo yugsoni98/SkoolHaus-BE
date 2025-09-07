@@ -13,17 +13,38 @@ class CourseResponseSchema(BaseModel):
     name: str
     created_at: datetime
     updated_at: datetime
-    created_by: int
-    updated_by: int
-    institute_id: int
+    created_by: str | None
+    updated_by: str | None
+    academic_year_id: int
+    academic_year_name: str | None
     status: int
 
-class SectionSchema(BaseModel):
+class CourseListResponse(BaseModel):
+    total: int
+    courses: List[CourseResponseSchema]
+
+    class Config:
+        orm_mode = True
+
+class CourseDropDownSchema(BaseModel):
+    id: int
+    name: str
+class CourseDropDownResponseSchema(BaseModel):
+    message: str
+    courses: List[CourseDropDownSchema]
+
+class CourseGetSchema(BaseModel):
+    page: int = 1
+    limit: int = 10
+    subtag: str | None
+
+class AddSectionSchema(BaseModel):
     id: int | None
     name: str
     status: int | None
+    courses: List[int] = []
 
-class SectionResponseSchema(BaseModel):
+class SectionSchema(BaseModel):
     id: int
     name: str
     created_at: datetime
@@ -32,3 +53,15 @@ class SectionResponseSchema(BaseModel):
     updated_by: int
     institute_id: int
     status: int
+    academic_year_id: int
+    academic_year_name: str | None
+    course_id: int
+    course_name: str | None
+
+class SectionListResponse(BaseModel):
+    message: str
+    total: int
+    sections: List[SectionSchema]
+
+    class Config:
+        orm_mode = True

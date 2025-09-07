@@ -68,7 +68,7 @@ class Institute(Base):
     established_year = Column(Integer, nullable=True)
 
     def create_admin(self, session):
-        username = f"{self.name.replace(' ', '_').lower()[0:5]}_admin_{self.id}"
+        username = f"{self.name.split(' ')[0].lower()}{self.id}"
         from users.models import Users
         admin = Users(
             username=username,

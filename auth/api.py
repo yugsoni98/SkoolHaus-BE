@@ -1,12 +1,13 @@
 import traceback
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from auth.models import LoginInfo
 from institute.models import Modules, RolePermission, SubModules
 from users.models import Users
-from auth.schemas import LoginRequest, LoginResponse, LogoutRequest, LogoutResponse, UserSchema
-from core.utils import verify_password
+from auth.schemas import *
+from core.utils import verify_password, hash_password
+from core.decorators import authenticate_request
 from auth.db import get_db
 from academic_year.models import AcademicYear
 
@@ -98,3 +99,22 @@ def logout(request: LogoutRequest, db: Session = Depends(get_db)):
         db.rollback()
         return JSONResponse(status_code=500, content={"detail": str(e)})
         
+
+@router.post('/change_password')
+@authenticate_request
+def change_password(request:Request,change_password: ChangePasswordRequest, db: Session = Depends(get_db), current_user=None):
+    try:
+        user = db.query(Users).filter(Users.id == current_user.id).first()
+        if not user:
+            return JSONResponse(status_code=404, content={"detail": "User not found"})
+
+        if not verify_password(change_password.old_password, user.password):
+            return JSONResponse(status_code=401, content={"detail": "Invalid old password"})
+
+        user.password = hash_password(change_password.new_password)
+        db.add(user)
+        db.commit()
+        return ChangePasswordResponse(message="Password changed successfully")
+    except Exception as e:
+        db.rollback()
+        return JSONResponse(status_code=500, content={"detail": str(e)})

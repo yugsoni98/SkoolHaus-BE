@@ -52,6 +52,12 @@ async def add_academic_year(request: Request, acadmic_year_req: AddAcademicYearR
         start_year = start_date.year
         end_year = end_date.year
         academic_name = f"{start_year}-{end_year}"
+        already_exists = db.query(AcademicYear.id).filter(AcademicYear.name == academic_name, AcademicYear.status == 1, AcademicYear.institute_id == current_user.institute_id).first()
+        if already_exists:
+            return JSONResponse(
+                status_code=400,
+                content={"message": "Academic year already exists"}
+            )
         acadmic_year = AcademicYear(
             name=academic_name,
             start_date=start_date,
@@ -98,6 +104,46 @@ async def get_academic_year(request: Request, db: Session = Depends(get_db), cur
             
         # return {"message": "Academic year fetched successfully", "data": all_data}
         return all_data
+    except Exception as e:
+        print(traceback.print_exc())
+        raise HTTPException(status_code=500, detail="Internal Server Error")
+    
+@router.post("/set_current_academic_year")
+@authenticate_request
+def set_current_academic_year(request: Request, changeAcademicYear: ChangeAcademicYearRequest, db: Session = Depends(get_db), current_user=None):
+    try:
+
+        is_admin = current_user.role == 2
+
+        if not is_admin:
+            return JSONResponse(
+                status_code=403,
+                content={"message": "Permission denied"}
+            )
+
+        academic_year = db.query(AcademicYear).filter(AcademicYear.id == changeAcademicYear.id, AcademicYear.status == 1, AcademicYear.institute_id == current_user.institute_id).first()
+        if not academic_year:
+            return JSONResponse(
+                status_code=404,
+                content={"message": "Academic year not found"}
+            )
+
+        # Set the current academic year
+        current_academic_year = db.query(Users).filter(Users.id == current_user.id, Users.institute_id == current_user.institute_id).first()
+        if current_academic_year:
+            current_academic_year.academic_year = academic_year.id
+        else:
+            return JSONResponse(
+                status_code=400,
+                content={"message": "Unable to set current academic year"}
+            )
+        
+        db.commit()
+        db.refresh(current_academic_year)
+        return JSONResponse(
+            status_code=200,
+            content={"message": "Current academic year set successfully"}
+        )
     except Exception as e:
         print(traceback.print_exc())
         raise HTTPException(status_code=500, detail="Internal Server Error")

@@ -17,3 +17,8 @@ def hash_password(password: str) -> str:
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     return pwd_context.verify(plain_password, hashed_password)
 
+def build_full_name(user: dict | None) -> str:
+    if not user:
+        return ""
+    parts = [user.get("first_name"), user.get("middle_name"), user.get("last_name")]
+    return " ".join([p for p in parts if p]).strip()

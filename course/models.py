@@ -14,6 +14,7 @@ class Course(Base):
     updated_by = Column(Integer, nullable=False)
     institute_id = Column(Integer, nullable=False)
     status = Column(Integer, default=1)
+    academic_year = Column(Integer, nullable=False)
 
 class Section(Base):
     __tablename__ = "section"
@@ -26,3 +27,5 @@ class Section(Base):
     updated_by = Column(Integer, nullable=False)
     institute_id = Column(Integer, nullable=False)
     status = Column(Integer, default=1)
+    academic_year = Column(Integer, nullable=False)
+    course_id = Column(Integer, nullable=False)
