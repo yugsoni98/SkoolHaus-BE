@@ -4,6 +4,7 @@ from pathlib import Path
 import traceback
 from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from institute.models import Modules, RolePermission, SubModules, Role, Institute
 from institute.schemas import AddInstituteSchema, AddModuleSchema, AddSubModuleSchema, AddRoleSchema, AddRolePermissionSchema
@@ -192,21 +193,33 @@ def add_role(request: Request, role: AddRoleSchema, db: Session = Depends(get_db
 @authenticate_request
 def get_roles(request: Request, db: Session = Depends(get_db), current_user=None):
     try:
+        if current_user.institute_id == 0:
+            roles = db.query(Role).filter(Role.status == 1,
+                                            Role.institute_id == 0).all()
+            
         roles = db.query(Role).filter(Role.status == 1,
                                         Role.institute_id == current_user.institute_id,
-                                        Role.institute_id == 0).all()
+                                        Role.institute_id == 0).except_(Role.id == 1).all()
         if not roles:
             return JSONResponse(
                 status_code=404,
                 content={"message": "No roles found"}
             )
+        all_role_count = {role: count for role, count in db.query(Users.role, func.count(Users.id)).filter(Users.institute_id.in_ == (current_user.institute_id,0), Users.status == 1).group_by(Users.role).all()}
+        all_permissions = {role_perm.role_id: role_perm.module_ids for role_perm in db.query(RolePermission).filter(RolePermission.institute_id == current_user.institute_id, RolePermission.status == 1).all()}
         #serialize roles
         all_data = []
         for role in roles:
+            user_count = all_role_count.get(role.id, 0)
+            permission_count = len(all_permissions.get(role.id, "").split(",")) if all_permissions.get(role.id) else 0
             all_data.append({
                 "id": role.id,
                 "name": role.name,
+                "description": role.description,
                 "institute_id": role.institute_id,
+                "system_role": True if role.institute_id == 0 else False,
+                "permission_count": permission_count,
+                "user_count": user_count,
                 "status": role.status
             })
         return JSONResponse(

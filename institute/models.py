@@ -23,6 +23,7 @@ class Role(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), unique=True, nullable=False)
     institute_id = Column(Integer, nullable=False, default=0)
+    description = Column(String(255), nullable=True)
     status = Column(Integer, default=1)
 
 class RolePermission(Base):
