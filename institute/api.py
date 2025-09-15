@@ -193,19 +193,39 @@ def add_role(request: Request, role: AddRoleSchema, db: Session = Depends(get_db
 @authenticate_request
 def get_roles(request: Request, db: Session = Depends(get_db), current_user=None):
     try:
+        # When institute_id == 0 (system user), fetch only system roles (institute_id == 0)
+        # Otherwise fetch both system roles and roles belonging to the current user's institute.
+        # Original code used incorrect AND conditions and misused except_() leading to a
+        # "SELECT construct ... expected, got BinaryExpression" error. We simply exclude
+        # Super Admin (id == 1) for non-system users via a normal filter condition.
         if current_user.institute_id == 0:
-            roles = db.query(Role).filter(Role.status == 1,
-                                            Role.institute_id == 0).all()
-            
-        roles = db.query(Role).filter(Role.status == 1,
-                                        Role.institute_id == current_user.institute_id,
-                                        Role.institute_id == 0).except_(Role.id == 1).all()
+            roles_q = db.query(Role).filter(Role.status == 1, Role.institute_id == 0)
+        else:
+            roles_q = db.query(Role).filter(
+                Role.status == 1,
+                Role.institute_id.in_([0, current_user.institute_id])
+            )
+            # Exclude Super Admin role (id == 1) for non system users
+            roles_q = roles_q.filter(Role.id != 1)
+
+        roles = roles_q.order_by(Role.institute_id, Role.id).all()
         if not roles:
             return JSONResponse(
                 status_code=404,
                 content={"message": "No roles found"}
             )
-        all_role_count = {role: count for role, count in db.query(Users.role, func.count(Users.id)).filter(Users.institute_id.in_ == (current_user.institute_id,0), Users.status == 1).group_by(Users.role).all()}
+        # Count users per role for current institute + system (0)
+        all_role_count = {
+            role: count for role, count in (
+                db.query(Users.role, func.count(Users.id))
+                .filter(
+                    Users.institute_id.in_([current_user.institute_id, 0]),
+                    Users.status == 1
+                )
+                .group_by(Users.role)
+                .all()
+            )
+        }
         all_permissions = {role_perm.role_id: role_perm.module_ids for role_perm in db.query(RolePermission).filter(RolePermission.institute_id == current_user.institute_id, RolePermission.status == 1).all()}
         #serialize roles
         all_data = []
