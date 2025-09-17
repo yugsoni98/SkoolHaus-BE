@@ -299,10 +299,10 @@ async def get_role_permissions(request: Request, role_permission: GetRolePermiss
         all_permission_sub_modules = [int(smid) for smid in role_permission_query.sub_module_ids.split(",")] if role_permission_query else []
         for mod in allowed_modules:
             all_subs = module_sub_module_map.get(mod.id, [])
-            all_subs = []
+            all_subs_list = []
             for sub in all_subs:
                 is_allowed = sub["id"] in all_permission_sub_modules
-                all_subs.append({
+                all_subs_list.append({
                     "id": sub["id"],
                     "name": sub["name"],
                     "selected": is_allowed
@@ -310,7 +310,7 @@ async def get_role_permissions(request: Request, role_permission: GetRolePermiss
             all_modules_data.append({
                 "module_id": mod.id,
                 "module_name": mod.name,
-                "sub_modules": all_subs,
+                "sub_modules": all_subs_list,
             })
 
         return JSONResponse(
