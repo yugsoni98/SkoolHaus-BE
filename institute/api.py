@@ -273,9 +273,9 @@ def get_roles(request: Request, db: Session = Depends(get_db), current_user=None
             content={"message": "Failed to retrieve roles", "error": str(e)}
         )
     
-@institute_router.get("/get_role_permissions")
+@institute_router.post("/get_role_permissions")
 @authenticate_request
-def get_role_permissions(request: Request, role_permission: GetRolePermissionRequest, db: Session = Depends(get_db), current_user=None):
+async def get_role_permissions(request: Request, role_permission: GetRolePermissionRequest, db: Session = Depends(get_db), current_user=None):
     try:
         role_id = role_permission.role_id
 
