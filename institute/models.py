@@ -26,6 +26,45 @@ class Role(Base):
     description = Column(String(255), nullable=True)
     status = Column(Integer, default=1)
 
+    def add_permissions(self, session, permissions, current_user):
+        already_exists = session.query(RolePermission).filter(
+            RolePermission.role_id == self.id,
+            RolePermission.institute_id == current_user.institute_id,
+            RolePermission.status == 1
+        ).first()
+        #update existing permissions
+        
+        sub_module_ids_str = ""
+        module_ids_str = ""
+        for perm in permissions:
+            module_id = perm.get("module_id")
+            sub_module_ids = perm.get("sub_module_ids", [])
+            if not module_id or not sub_module_ids:
+                continue
+            sub_module_ids_str += ",".join(map(str, sub_module_ids))
+            module_ids_str += str(module_id) + ","
+
+        if already_exists:
+            already_exists.module_ids = module_ids_str.rstrip(",")
+            already_exists.sub_module_ids = sub_module_ids_str.rstrip(",")
+            already_exists.updated_by = current_user.id if current_user else 0
+            session.add(already_exists)
+            session.commit()
+            return
+        role_permission = RolePermission(
+            role_id=self.id,
+            module_ids=module_ids_str,
+            sub_module_ids=sub_module_ids_str,
+            institute_id=current_user.institute_id,
+            status=1,
+            created_by=current_user.id if current_user else 0,
+            updated_by=current_user.id if current_user else 0
+        )
+
+        session.add(role_permission)
+        session.commit()
+
+
 class RolePermission(Base):
     __tablename__ = "role_permission"
 

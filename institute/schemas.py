@@ -32,9 +32,22 @@ class AddSubModuleSchema(BaseModel):
     model_config = {
         "from_attributes": True
     }
+
+class GetRolePermissionRequest(BaseModel):
+    role_id: int | None = None
+
+    model_config = {
+        "from_attributes": True
+    }
+
+class ModuleRoleSchema(BaseModel):
+    module_id: int
+    sub_module_ids: list[int]
 class AddRoleSchema(BaseModel):
     id: int | None = None
     name: str
+    description: str | None = None
+    permission: list[ModuleRoleSchema] | None = []
     status: int = 1
 
     model_config = {

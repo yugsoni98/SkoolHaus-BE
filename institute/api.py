@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from institute.models import Modules, RolePermission, SubModules, Role, Institute
-from institute.schemas import AddInstituteSchema, AddModuleSchema, AddSubModuleSchema, AddRoleSchema, AddRolePermissionSchema
+from institute.schemas import AddInstituteSchema, AddModuleSchema, AddSubModuleSchema, AddRoleSchema, AddRolePermissionSchema, GetRolePermissionRequest
 from institute.db import get_db
 from core.decorators import authenticate_request
 from users.models import Users
@@ -155,6 +155,15 @@ async def get_sub_modules(request: Request, db: Session = Depends(get_db), curre
 @authenticate_request
 def add_role(request: Request, role: AddRoleSchema, db: Session = Depends(get_db), current_user=None):
     try:
+        all_module_ids = [mod.module_id for mod in role.permission] if role.permission else []
+        allowed_modules = db.query(Institute.module_ids).filter(Institute.id == current_user.institute_id).first()
+        allowed_modules = [int(mid) for mid in allowed_modules[0].split(",")] if allowed_modules and allowed_modules[0] else []
+        for mid in all_module_ids:
+            if mid not in allowed_modules:
+                return JSONResponse(
+                    status_code=400,
+                    content={"message": "Invalid modules in permissions", "error": f"Module ID {mid} is not allowed for this institute"}
+                )
         if role.id:
             existing_role = db.query(Role).filter(Role.id == role.id).first()
             if not existing_role:
@@ -164,9 +173,19 @@ def add_role(request: Request, role: AddRoleSchema, db: Session = Depends(get_db
                 )
             existing_role.name = role.name
             existing_role.status = role.status
+            existing_role.description = role.description
             if role.status == 0:
+                add_role_permission = db.query(RolePermission).filter(
+                    RolePermission.role_id == existing_role.id,
+                    RolePermission.institute_id == current_user.institute_id,
+                    RolePermission.status == 1
+                ).first()
+                if add_role_permission:
+                    add_role_permission.status = 0
+                    db.add(add_role_permission)
                 res = {"message": "Role deleted successfully"}
             else:
+                existing_role.add_permissions(db, role.permission, current_user)
                 res = {"message": "Role updated successfully"}
             db.commit()
             db.refresh(existing_role)
@@ -175,6 +194,8 @@ def add_role(request: Request, role: AddRoleSchema, db: Session = Depends(get_db
                 content=res
             )
         new_role = Role(**role.model_dump())
+        new_role.institute_id = current_user.institute_id
+        new_role.add_permissions(db, role.permission, current_user)
         db.add(new_role)
         db.commit()
         db.refresh(new_role)
@@ -250,6 +271,73 @@ def get_roles(request: Request, db: Session = Depends(get_db), current_user=None
         return JSONResponse(
             status_code=500,
             content={"message": "Failed to retrieve roles", "error": str(e)}
+        )
+    
+@institute_router.get("/get_role_permissions")
+@authenticate_request
+def get_role_permissions(request: Request, role_permission: GetRolePermissionRequest, db: Session = Depends(get_db), current_user=None):
+    try:
+        role_id = role_permission.role_id
+
+        institute_permission = db.query(Institute.module_ids).filter(Institute.id == current_user.institute_id).first()
+        institute_permission = [int(mid) for mid in institute_permission[0].split(",")] if institute_permission and institute_permission[0] else []
+        allowed_modules = db.query(Modules).filter(Modules.id.in_(institute_permission)).all()
+        allowed_module_dict = {mod.id: mod.name for mod in allowed_modules}
+        allowed_sub_modules = db.query(SubModules).filter(SubModules.module_id.in_(institute_permission)).all()
+        allowed_sub_module_dict = {sub.id: sub.name for sub in allowed_sub_modules}
+        module_sub_module_map = {}
+        for sub in allowed_sub_modules:
+            if sub.module_id not in module_sub_module_map:
+                module_sub_module_map[sub.module_id] = []
+            module_sub_module_map[sub.module_id].append({
+                "id": sub.id,
+                "name": sub.name
+            })
+        all_modules_data = []
+        if role_id:
+            role_permission_query = db.query(RolePermission).filter(RolePermission.role_id == role_id, RolePermission.institute_id == current_user.institute_id, RolePermission.status == 1).first()
+            if role_permission_query:
+                all_permission_modules = [int(mid) for mid in role_permission_query.module_ids.split(",")] if role_permission_query.module_ids else []
+                all_permission_sub_modules = [int(smid) for smid in role_permission_query.sub_module_ids.split(",")] if role_permission_query.sub_module_ids else []
+                for mod in allowed_modules:
+                    if mod.id in all_permission_modules:
+                        all_subs = module_sub_module_map.get(mod.id, [])
+                        selected_subs = [sub for sub in all_subs if sub["id"] in all_permission_sub_modules]
+                        all_modules_data.append({
+                            "module_id": mod.id,
+                            "module_name": mod.name,
+                            "sub_modules": selected_subs,
+                            "selected": True
+                        })
+            else:
+                for mod in allowed_modules:
+                    all_subs = module_sub_module_map.get(mod.id, [])
+                    all_modules_data.append({
+                        "module_id": mod.id,
+                        "module_name": mod.name,
+                        "sub_modules": all_subs,
+                        "selected": False
+                    })
+        else:
+            for mod in allowed_modules:
+                all_subs = module_sub_module_map.get(mod.id, [])
+                all_modules_data.append({
+                    "module_id": mod.id,
+                    "module_name": mod.name,
+                    "sub_modules": all_subs,
+                    "selected": False
+                })
+        return JSONResponse(
+            status_code=200,
+            content={
+                "all_modules": all_modules_data,
+                "message": "Role permissions retrieved successfully"
+            }
+        )
+    except Exception as e:
+        return JSONResponse(
+            status_code=500,
+            content={"message": "Failed to retrieve role permissions", "error": str(e)}
         )
     
 @institute_router.post("/add_role_permission")
