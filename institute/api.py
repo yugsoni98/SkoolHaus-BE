@@ -301,7 +301,7 @@ async def get_role_permissions(request: Request, role_permission: GetRolePermiss
             all_subs = module_sub_module_map.get(mod.id, [])
             all_subs_list = []
             for sub in all_subs:
-                is_allowed = sub["id"] in all_permission_sub_modules
+                is_allowed = int(sub["id"]) in all_permission_sub_modules
                 all_subs_list.append({
                     "id": sub["id"],
                     "name": sub["name"],
