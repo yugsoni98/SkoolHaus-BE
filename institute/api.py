@@ -294,39 +294,25 @@ async def get_role_permissions(request: Request, role_permission: GetRolePermiss
                 "name": sub.name
             })
         all_modules_data = []
-        if role_id:
-            role_permission_query = db.query(RolePermission).filter(RolePermission.role_id == role_id, RolePermission.institute_id == current_user.institute_id, RolePermission.status == 1).first()
-            if role_permission_query:
-                all_permission_modules = [int(mid) for mid in role_permission_query.module_ids.split(",")] if role_permission_query.module_ids else []
-                all_permission_sub_modules = [int(smid) for smid in role_permission_query.sub_module_ids.split(",")] if role_permission_query.sub_module_ids else []
-                for mod in allowed_modules:
-                    if mod.id in all_permission_modules:
-                        all_subs = module_sub_module_map.get(mod.id, [])
-                        selected_subs = [sub for sub in all_subs if sub["id"] in all_permission_sub_modules]
-                        all_modules_data.append({
-                            "module_id": mod.id,
-                            "module_name": mod.name,
-                            "sub_modules": selected_subs,
-                            "selected": True
-                        })
-            else:
-                for mod in allowed_modules:
-                    all_subs = module_sub_module_map.get(mod.id, [])
-                    all_modules_data.append({
-                        "module_id": mod.id,
-                        "module_name": mod.name,
-                        "sub_modules": all_subs,
-                        "selected": False
-                    })
-        else:
-            for mod in allowed_modules:
-                all_subs = module_sub_module_map.get(mod.id, [])
-                all_modules_data.append({
-                    "module_id": mod.id,
-                    "module_name": mod.name,
-                    "sub_modules": all_subs,
-                    "selected": False
+        role_permission_query = db.query(RolePermission).filter(RolePermission.role_id == role_id, RolePermission.institute_id == current_user.institute_id, RolePermission.status == 1).first()
+        all_permission_modules = [int(mid) for mid in role_permission_query.module_ids.split(",")] if role_permission_query else []
+        all_permission_sub_modules = [int(smid) for smid in role_permission_query.sub_module_ids.split(",")] if role_permission_query else []
+        for mod in allowed_modules:
+            all_subs = module_sub_module_map.get(mod.id, [])
+            all_subs = []
+            for sub in all_subs:
+                is_allowed = sub["id"] in all_permission_sub_modules
+                all_subs.append({
+                    "id": sub["id"],
+                    "name": sub["name"],
+                    "selected": is_allowed
                 })
+            all_modules_data.append({
+                "module_id": mod.id,
+                "module_name": mod.name,
+                "sub_modules": all_subs,
+            })
+
         return JSONResponse(
             status_code=200,
             content={
