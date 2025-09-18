@@ -204,6 +204,7 @@ def add_role(request: Request, role: AddRoleSchema, db: Session = Depends(get_db
             content={"message": "Role added successfully"}
         )
     except Exception as e:
+        print(traceback.format_exc())
         db.rollback()
         return JSONResponse(
             status_code=500,
