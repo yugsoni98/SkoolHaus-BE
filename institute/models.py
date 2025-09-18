@@ -37,8 +37,8 @@ class Role(Base):
         sub_module_ids_str = ""
         module_ids_str = ""
         for perm in permissions:
-            module_id = perm.get("module_id")
-            sub_module_ids = perm.get("sub_module_ids", [])
+            module_id = perm.module_id
+            sub_module_ids = perm.sub_module_ids
             if not module_id or not sub_module_ids:
                 continue
             sub_module_ids_str += ",".join(map(str, sub_module_ids))
