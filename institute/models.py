@@ -43,6 +43,7 @@ class Role(Base):
                 continue
             sub_module_ids_str += ",".join(map(str, sub_module_ids))
             module_ids_str += str(module_id) + ","
+        module_ids_str = module_ids_str.rstrip(",")
 
         if already_exists:
             already_exists.module_ids = module_ids_str.rstrip(",")
