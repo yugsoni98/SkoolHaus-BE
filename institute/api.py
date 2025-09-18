@@ -194,7 +194,9 @@ def add_role(request: Request, role: AddRoleSchema, db: Session = Depends(get_db
                 content=res
             )
         new_role = Role(name = role.name, description=role.description, status=1, institute_id=current_user.institute_id)
-        db.flush(new_role)
+        db.add(new_role)
+        db.flush()   
+        db.refresh(new_role)  
         new_role.add_permissions(db, role.permission, current_user)
         db.add(new_role)
         db.commit()
