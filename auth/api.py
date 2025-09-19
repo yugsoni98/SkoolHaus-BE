@@ -40,11 +40,21 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
         db.commit()
         ins_id = user.institute_id
         institute_data = db.query(Institute.name, Institute.logo).filter(Institute.id == ins_id).first()
-        if institute_data.logo:
-            #open image and convert to base64
-            with open(institute_data.logo, "rb") as image_file:
-                import base64
-                institute_data.logo = base64.b64encode(image_file.read()).decode('utf-8')
+        # Compute name and logo (base64) without mutating the Row object
+        institute_name = ""
+        institute_logo_b64 = ""
+        if institute_data:
+            institute_name = institute_data.name
+            logo_path = institute_data.logo
+            if logo_path:
+                try:
+                    # open image and convert to base64
+                    with open(logo_path, "rb") as image_file:
+                        import base64
+                        institute_logo_b64 = base64.b64encode(image_file.read()).decode('utf-8')
+                except Exception:
+                    # If the logo path is invalid/unreadable, leave as empty string
+                    institute_logo_b64 = ""
                 
         acadmic_year = db.query(AcademicYear).filter(AcademicYear.institute_id == ins_id, AcademicYear.status == 1).first()
         acadmic_year_flag = 0
@@ -83,8 +93,8 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
             "user": UserSchema.model_validate(user),
             "message": "Login successful",
             "acadmic_year_flag": acadmic_year_flag,
-            "institute_name": institute_data.name if institute_data else "",
-            "institute_logo": institute_data.logo if institute_data else ""
+            "institute_name": institute_name,
+            "institute_logo": institute_logo_b64
         }
         # return LoginResponse(token=login_info.token, message="Login successful", user=UserSchema.model_validate(user))
     except Exception as e:
