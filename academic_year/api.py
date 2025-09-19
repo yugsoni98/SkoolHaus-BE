@@ -58,6 +58,9 @@ async def add_academic_year(request: Request, acadmic_year_req: AddAcademicYearR
                 status_code=400,
                 content={"message": "Academic year already exists"}
             )
+        
+
+
         acadmic_year = AcademicYear(
             name=academic_name,
             start_date=start_date,
@@ -69,6 +72,12 @@ async def add_academic_year(request: Request, acadmic_year_req: AddAcademicYearR
         )
 
         db.add(acadmic_year)
+        db.flush()
+        db.refresh(acadmic_year)
+        first_ac_year = db.query(AcademicYear).filter(AcademicYear.institute_id == current_user.institute_id, AcademicYear.status == 1).all()
+        if len(first_ac_year) == 0:
+            current_user.academic_year = acadmic_year.id
+            db.add(current_user)
         db.commit()
         db.refresh(acadmic_year)
         return {"message": "Academic year created successfully", "data": acadmic_year}
@@ -76,7 +85,7 @@ async def add_academic_year(request: Request, acadmic_year_req: AddAcademicYearR
         print(traceback.print_exc())
         raise HTTPException(status_code=500, detail="Internal Server Error")
 
-@router.get("/get_acadmic_year",response_model=List[AcademicYearResponse])
+@router.get("/get_acadmic_year")
 @authenticate_request
 async def get_academic_year(request: Request, db: Session = Depends(get_db), current_user=None):
     try:
@@ -101,9 +110,10 @@ async def get_academic_year(request: Request, db: Session = Depends(get_db), cur
                 "updated_by": data.updated_by
             }
             all_data.append(academic_year_data)
-            
-        # return {"message": "Academic year fetched successfully", "data": all_data}
-        return all_data
+        
+        current_acadmic_year = db.query(Users.academic_year).filter(Users.id == current_user.id).first()
+
+        return {"message": "Academic year fetched successfully", "data": all_data, "current_academic_year": current_acadmic_year.academic_year}
     except Exception as e:
         print(traceback.print_exc())
         raise HTTPException(status_code=500, detail="Internal Server Error")

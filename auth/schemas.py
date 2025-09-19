@@ -63,6 +63,8 @@ class LoginResponse(BaseModel):
     user : UserSchema
     permissions: list[ModuleSchema] = []
     acadmic_year_flag: int
+    institute_name: str | None = None
+    institute_logo: str | None = None
 
 class LogoutRequest(BaseModel):
     token: str

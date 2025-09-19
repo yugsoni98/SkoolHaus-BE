@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from auth.models import LoginInfo
-from institute.models import Modules, RolePermission, SubModules
+from institute.models import Modules, RolePermission, SubModules, Institute
 from users.models import Users
 from auth.schemas import *
 from core.utils import verify_password, hash_password
@@ -39,6 +39,7 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
         db.add(login_info)
         db.commit()
         ins_id = user.institute_id
+        institute_data = db.query(Institute.name, Institute.logo).filter(Institute.id == ins_id).first()
         acadmic_year = db.query(AcademicYear).filter(AcademicYear.institute_id == ins_id, AcademicYear.status == 1).first()
         acadmic_year_flag = 0
         if acadmic_year:
@@ -75,7 +76,9 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
             "token": login_info.token,
             "user": UserSchema.model_validate(user),
             "message": "Login successful",
-            "acadmic_year_flag": acadmic_year_flag
+            "acadmic_year_flag": acadmic_year_flag,
+            "institute_name": institute_data.name if institute_data else "",
+            "institute_logo": institute_data.logo if institute_data else ""
         }
         # return LoginResponse(token=login_info.token, message="Login successful", user=UserSchema.model_validate(user))
     except Exception as e:
