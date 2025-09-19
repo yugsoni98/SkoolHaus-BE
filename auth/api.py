@@ -40,6 +40,12 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
         db.commit()
         ins_id = user.institute_id
         institute_data = db.query(Institute.name, Institute.logo).filter(Institute.id == ins_id).first()
+        if institute_data.logo:
+            #open image and convert to base64
+            with open(institute_data.logo, "rb") as image_file:
+                import base64
+                institute_data.logo = base64.b64encode(image_file.read()).decode('utf-8')
+                
         acadmic_year = db.query(AcademicYear).filter(AcademicYear.institute_id == ins_id, AcademicYear.status == 1).first()
         acadmic_year_flag = 0
         if acadmic_year:
