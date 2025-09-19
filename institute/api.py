@@ -159,7 +159,7 @@ def add_role(request: Request, role: AddRoleSchema, db: Session = Depends(get_db
         allowed_modules = db.query(Institute.module_ids).filter(Institute.id == current_user.institute_id).first()
         allowed_modules = [int(mid) for mid in allowed_modules[0].split(",")] if allowed_modules and allowed_modules[0] else []
         for mid in all_module_ids:
-            if mid not in allowed_modules:
+            if mid not in allowed_modules and current_user.institute_id != 0:
                 return JSONResponse(
                     status_code=400,
                     content={"message": "Invalid modules in permissions", "error": f"Module ID {mid} is not allowed for this institute"}
