@@ -34,20 +34,23 @@ class Role(Base):
         ).first()
         #update existing permissions
         
-        sub_module_ids_str = ""
-        module_ids_str = ""
+        # Build lists and join once to avoid missing separators between iterations
+        module_ids_list = []
+        sub_module_ids_list = []
         for perm in permissions:
-            module_id = perm.module_id
-            sub_module_ids = perm.sub_module_ids
+            module_id = getattr(perm, "module_id", None)
+            sub_module_ids = getattr(perm, "sub_module_ids", None)
             if not module_id or not sub_module_ids:
                 continue
-            sub_module_ids_str += ",".join(map(str, sub_module_ids))
-            module_ids_str += str(module_id) + ","
-        module_ids_str = module_ids_str.rstrip(",")
+            module_ids_list.append(str(module_id))
+            sub_module_ids_list.extend(map(str, sub_module_ids))
+
+        module_ids_str = ",".join(module_ids_list)
+        sub_module_ids_str = ",".join(sub_module_ids_list)
 
         if already_exists:
-            already_exists.module_ids = module_ids_str.rstrip(",")
-            already_exists.sub_module_ids = sub_module_ids_str.rstrip(",")
+            already_exists.module_ids = module_ids_str
+            already_exists.sub_module_ids = sub_module_ids_str
             already_exists.updated_by = current_user.id if current_user else 0
             session.add(already_exists)
             session.commit()
