@@ -286,6 +286,7 @@ async def get_role_permissions(request: Request, role_permission: GetRolePermiss
         institute_permission = [int(mid) for mid in institute_permission[0].split(",")] if institute_permission and institute_permission[0] else []
         if current_user.institute_id == 0:
             institute_permission = db.query(Modules.id).all()
+            institute_permission = [mid[0] for mid in institute_permission]
         allowed_modules = db.query(Modules).filter(Modules.id.in_(institute_permission)).all()
         allowed_module_dict = {mod.id: mod.name for mod in allowed_modules}
         allowed_sub_modules = db.query(SubModules).filter(SubModules.module_id.in_(institute_permission)).all()
