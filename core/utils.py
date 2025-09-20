@@ -22,3 +22,5 @@ def build_full_name(user: dict | None) -> str:
         return ""
     parts = [user.get("first_name"), user.get("middle_name"), user.get("last_name")]
     return " ".join([p for p in parts if p]).strip()
+
+student_role_id = 3
