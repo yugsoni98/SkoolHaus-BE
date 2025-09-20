@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, SmallInteger, Text, Date
+from sqlalchemy import Column, Integer, String, DateTime, SmallInteger, Text, Date, ForeignKey, CheckConstraint, UniqueConstraint
 from sqlalchemy.sql import func
 from .db import Base
 
@@ -36,3 +36,48 @@ class Users(Base):
     religion = Column(String(50), nullable=True)
     login_flag = Column(SmallInteger, default=0)
     academic_year = Column(Integer, nullable=False)
+
+
+class Students(Base):
+    __tablename__ = "students"
+
+    # Integer primary key with autoincrement
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    admission_no = Column(String(50), unique=True, nullable=False)
+    class_id = Column(Integer, nullable=True)
+    section_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, server_default=func.now())
+    father_name = Column(String(100), nullable=True)
+    father_phone_number = Column(String(20), nullable=True)
+    father_email = Column(String(255), nullable=True)
+    mother_name = Column(String(100), nullable=True)
+    mother_phone_number = Column(String(20), nullable=True)
+    mother_email = Column(String(255), nullable=True)
+    guardian_name = Column(String(100), nullable=True)
+    guardian_phone_number = Column(String(20), nullable=True)
+    guardian_email = Column(String(255), nullable=True)
+    guardian_address = Column(Text, nullable=True)
+    guardian_relation = Column(String(50), nullable=True)
+    rte = Column(SmallInteger, default=0)
+    institute_id = Column(Integer, nullable=False)
+    status = Column(SmallInteger, default=1)
+
+
+class Parents(Base):
+    __tablename__ = "parents"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    parent_user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    student_user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    relation = Column(String(50), nullable=True)
+    phone = Column(String(15), nullable=True)
+    occupation = Column(String(100), nullable=True)
+    created_at = Column(DateTime, server_default=func.now())
+    status = Column(SmallInteger, default=1)
+    institute_id = Column(Integer, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("relation IN ('father', 'mother', 'guardian')", name="ck_parents_relation"),
+        UniqueConstraint("student_user_id", "parent_user_id", "status", name="uq_parents_student_parent_status"),
+    )

@@ -10,7 +10,7 @@ from core.decorators import authenticate_request
 from course.db import get_db
 from course.schemas import *
 from course.models import Course, Section
-from users.models import Users
+from users.models import Users, Students
 
 
 
@@ -87,15 +87,13 @@ def get_courses(
         all_course_list = [course.id for course in courses]
         # Build a map of course_id -> student_count using aggregation
         student_count_rows = (
-            db.query(Users.course_id, func.count(Users.id))
+            db.query(Students.class_id, func.count(Students.id))
             .filter(
-                Users.course_id.in_(all_course_list),
-                Users.status == 1,
-                Users.role == student_role_id,
-                Users.academic_year == current_user.academic_year,
-                Users.institute_id == ins_id,
+                Students.class_id.in_(all_course_list),
+                Students.status == 1,
+                Students.institute_id == ins_id,
             )
-            .group_by(Users.course_id)
+            .group_by(Students.class_id)
             .all()
         )
         student_count_map = {course_id: count for course_id, count in student_count_rows}
