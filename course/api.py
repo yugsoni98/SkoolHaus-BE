@@ -2,10 +2,10 @@ import math
 import traceback
 from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from academic_year.models import AcademicYear
-from core.utils import build_full_name
+from core.utils import build_full_name, student_role_id
 from core.decorators import authenticate_request
 from course.db import get_db
 from course.schemas import *
@@ -84,6 +84,35 @@ def get_courses(
         all_ac_year_ids = {course.academic_year for course in courses}
         ac_map = {ac.id: ac.name for ac in db.query(AcademicYear.id, AcademicYear.name).filter(AcademicYear.id.in_(all_ac_year_ids)).all()}
 
+        all_course_list = [course.id for course in courses]
+        # Build a map of course_id -> student_count using aggregation
+        student_count_rows = (
+            db.query(Users.course_id, func.count(Users.id))
+            .filter(
+                Users.course_id.in_(all_course_list),
+                Users.status == 1,
+                Users.role == student_role_id,
+                Users.academic_year == current_user.academic_year,
+                Users.institute_id == ins_id,
+            )
+            .group_by(Users.course_id)
+            .all()
+        )
+        student_count_map = {course_id: count for course_id, count in student_count_rows}
+
+        # Build a map of course_id -> sections count using aggregation
+        section_count_rows = (
+            db.query(Section.course_id, func.count(Section.id))
+            .filter(
+                Section.course_id.in_(all_course_list),
+                Section.status == 1,
+                Section.institute_id == ins_id,
+                Section.academic_year == current_user.academic_year,
+            )
+            .group_by(Section.course_id)
+            .all()
+        )
+        section_count_map = {course_id: count for course_id, count in section_count_rows}
         user_map = {
             user.id: {
                 "first_name": user.first_name,
@@ -104,18 +133,20 @@ def get_courses(
             academic_year_name = ac_map.get(course.academic_year)
 
             all_data.append(
-                {
-                    "id": course.id,
-                    "name": course.name,
-                    "created_by": created_by_name,
-                    "updated_by": updated_by_name,
-                    "status": course.status,
-                    "created_at": str(course.created_at),
-                    "updated_at": str(course.updated_at),
-                    "academic_year_id": course.academic_year,
-                    "academic_year_name": academic_year_name
-                }
-            )
+                    {
+                        "id": course.id,
+                        "name": course.name,
+                        "created_by": created_by_name,
+                        "updated_by": updated_by_name,
+                        "status": course.status,
+                        "created_at": str(course.created_at),
+                        "updated_at": str(course.updated_at),
+                        "academic_year_id": course.academic_year,
+                        "academic_year_name": academic_year_name,
+                        "student_count": int(student_count_map.get(course.id, 0)),
+                        "section_count": int(section_count_map.get(course.id, 0)),
+                    }
+                )
 
         return JSONResponse(
             status_code=200,
