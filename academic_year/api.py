@@ -26,6 +26,11 @@ async def add_academic_year(request: Request, acadmic_year_req: AddAcademicYearR
                     content={"message": "Academic year not found"}
                 )
             if acadmic_year_req.status == 0:
+                if acadmic_year_req.id == current_user.academic_year:
+                    return JSONResponse(
+                        status_code=400,
+                        content={"message": "Cannot delete the current academic year"}
+                    )
                 existing_acadmic_year.status = 0
                 db.add(existing_acadmic_year)
                 db.commit()
