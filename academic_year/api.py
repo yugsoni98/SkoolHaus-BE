@@ -90,7 +90,10 @@ async def add_academic_year(request: Request, acadmic_year_req: AddAcademicYearR
 @authenticate_request
 async def get_academic_year(request: Request, db: Session = Depends(get_db), current_user=None):
     try:
-        acadmic_year = db.query(AcademicYear).filter(AcademicYear.institute_id == current_user.institute_id, AcademicYear.status.in_ == (1,2,3)).all()
+        acadmic_year = db.query(AcademicYear).filter(
+            AcademicYear.institute_id == current_user.institute_id,
+            AcademicYear.status.in_([1, 2, 3])
+        ).all()
         if not acadmic_year:
             return JSONResponse(
                 status_code=404,
