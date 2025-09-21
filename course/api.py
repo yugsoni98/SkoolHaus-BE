@@ -180,8 +180,9 @@ def add_section(request: Request, section: AddSectionSchema, db: Session = Depen
         course_id = section.courses
         course_ids_set = set(course_id)
         if len(course_id) == 0:
-            return JSONResponse(status_code=400, content={"message": "Course is required"})
-        
+            return JSONResponse(status_code=400, content={"message": "Class is required"})
+        if section.capacity is None or section.capacity <= 0:
+            return JSONResponse(status_code=400, content={"message": "Capacity must be greater than 0"})
         ins_id = current_user.institute_id
         if section.id:
             sec = db.query(Section).filter(Section.id == section.id, Section.institute_id == ins_id).first()
@@ -190,11 +191,17 @@ def add_section(request: Request, section: AddSectionSchema, db: Session = Depen
             if section.status == 0:
                 sec.status = 0
                 sec.updated_by = current_user.id
-                sec.course_id = course_id[0]
+                
                 db.add(sec)
                 db.commit()
                 return JSONResponse(status_code=200, content={"message": "Section deleted successfully"})
+
+            name_already_exists = db.query(Section).filter(Section.name == section.name.upper(), Section.course_id == course_id[0], Section.id != section.id, Section.institute_id == ins_id, Section.status == 1).first()
+            if name_already_exists:
+                return JSONResponse(status_code=400, content={"message": "Class already has a section with the name {}".format(section.name)})
             sec.name = section.name.upper()
+            sec.course_id = course_id[0]
+            sec.capacity = section.capacity
             sec.updated_by = current_user.id
             db.add(sec)
             db.commit()
@@ -214,14 +221,14 @@ def add_section(request: Request, section: AddSectionSchema, db: Session = Depen
         missing_id = course_ids_set - set(existing_courses_id)
         course_name_dict = {course.id: course.name for course in existing_courses}
         if missing_id:
-            return JSONResponse(status_code=404, content={"message": "Courses not found", "missing_ids": list(missing_id)})
+            return JSONResponse(status_code=404, content={"message": "Class not found", "missing_ids": list(missing_id)})
         section_already_exists = db.query(Section).filter(Section.name == section.name.upper(), Section.course_id.in_(course_ids_set), Section.institute_id == ins_id, Section.status == 1).first()
         
         if section_already_exists:
             course_name = course_name_dict.get(section_already_exists.course_id)
             if not course_name:
                 course_name = db.execute(select(Course.name).where(Course.id == section_already_exists.course_id)).scalar_one_or_none()
-            return JSONResponse(status_code=400, content={"message": "Course {} already has a section with the name {}".format(course_name, section.name)})
+            return JSONResponse(status_code=400, content={"message": "Class {} already has a section with the name {}".format(course_name, section.name)})
         for course in course_ids_set:
             new_section = Section(
                 name=section.name.upper(),
@@ -229,6 +236,7 @@ def add_section(request: Request, section: AddSectionSchema, db: Session = Depen
                 updated_by=current_user.id,
                 institute_id=ins_id,
                 academic_year=current_user.academic_year,
+                capacity=section.capacity,
                 course_id=course,
                 status=1
             )
