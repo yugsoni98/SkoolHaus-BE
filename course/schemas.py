@@ -41,6 +41,7 @@ class PaginationGetSchema(BaseModel):
 class AddSectionSchema(BaseModel):
     id: int | None
     name: str
+    capacity: int | None = None
     status: int | None
     courses: List[int] = []
 
