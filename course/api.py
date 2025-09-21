@@ -256,7 +256,7 @@ async def get_sections(request: Request, sectionReq: PaginationGetSchema, db: Se
         page_no = sectionReq.page
         page_limit = sectionReq.limit
         ins_id = current_user.institute_id
-        if page_no == -1:
+        if page_limit == -1:
             sections = db.query(Section).filter(Section.institute_id == ins_id, Section.status == 1, Section.academic_year == current_user.academic_year).all()
             total_section = len(sections)
         else:
