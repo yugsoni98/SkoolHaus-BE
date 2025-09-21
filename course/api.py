@@ -202,6 +202,7 @@ def add_section(request: Request, section: AddSectionSchema, db: Session = Depen
             sec.name = section.name.upper()
             sec.course_id = course_id[0]
             sec.capacity = section.capacity
+            sec.status = section.status
             sec.updated_by = current_user.id
             db.add(sec)
             db.commit()
