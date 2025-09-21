@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from auth.api import router as auth_router
 from institute.api import institute_router
+from subject.api import subject_router
 from users.api import router as users_router
 from academic_year.api import router as academic_year_router
 from course.api import course_router
@@ -24,6 +25,7 @@ app.include_router(auth_router, prefix="/auth", tags=["Authentication"])
 app.include_router(institute_router, prefix="/institute", tags=["Institute"])
 app.include_router(academic_year_router, prefix="/academic_year", tags=["Academic Year"])
 app.include_router(course_router, prefix="/course", tags=["Course"])
+app.include_router(subject_router, prefix="/subject", tags=["Subject"])
 # app.include_router(users_router, prefix="/users", tags=["Users"])
 
 # 🔑 Custom OpenAPI to add Bearer token support
