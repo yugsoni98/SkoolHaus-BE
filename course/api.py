@@ -196,7 +196,7 @@ def add_section(request: Request, section: AddSectionSchema, db: Session = Depen
                 db.commit()
                 return JSONResponse(status_code=200, content={"message": "Section deleted successfully"})
 
-            name_already_exists = db.query(Section).filter(Section.name == section.name.upper(), Section.course_id == course_id[0], Section.id != section.id, Section.institute_id == ins_id, Section.status == 1).first()
+            name_already_exists = db.query(Section).filter(Section.name == section.name.upper(), Section.course_id == course_id[0], Section.id != section.id, Section.institute_id == ins_id, Section.status.in_([1, 2])).first()
             if name_already_exists:
                 return JSONResponse(status_code=400, content={"message": "Class already has a section with the name {}".format(section.name)})
             sec.name = section.name.upper()
@@ -206,7 +206,7 @@ def add_section(request: Request, section: AddSectionSchema, db: Session = Depen
             db.add(sec)
             db.commit()
             db.refresh(sec)
-            return JSONResponse(status_code=200, content={"message": "Section updated successfully", "section": sec})
+            return JSONResponse(status_code=200, content={"message": "Section updated successfully"})
 
         # existing_courses = db.query(Course.id).filter(Course.id.in_(course_ids_set), Course.institute_id == ins_id, Course.status == 1).scalars().all()
 
@@ -257,7 +257,7 @@ async def get_sections(request: Request, sectionReq: PaginationGetSchema, db: Se
         page_limit = sectionReq.limit
         ins_id = current_user.institute_id
         if page_limit == -1:
-            sections = db.query(Section).filter(Section.institute_id == ins_id, Section.status == 1, Section.academic_year == current_user.academic_year).all()
+            sections = db.query(Section).filter(Section.institute_id == ins_id, Section.status.in_([1, 2]), Section.academic_year == current_user.academic_year).all()
             total_section = len(sections)
         else:
 
@@ -265,7 +265,7 @@ async def get_sections(request: Request, sectionReq: PaginationGetSchema, db: Se
                 db.query(Section)
                 .filter(
                     Section.institute_id == ins_id,
-                    Section.status == 1,
+                    Section.status.in_([1, 2]),
                     Section.academic_year == current_user.academic_year,
                 )
             )
