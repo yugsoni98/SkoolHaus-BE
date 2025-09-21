@@ -157,6 +157,22 @@ def get_courses(
             status_code=500,
             content={"message": "Internal Server Error", "error": str(e)},
         )
+    
+@course_router.get('/course_dd')
+@authenticate_request
+def course_dd(request: Request, db: Session = Depends(get_db), current_user=None):
+    try:
+        ins_id = current_user.institute_id
+        courses = db.query(Course).filter(Course.institute_id == ins_id, Course.status == 1, Course.academic_year == current_user.academic_year).all()
+        all_data = [{"id": course.id, "name": course.name} for course in courses]
+        return JSONResponse(status_code=200, content={"courses": all_data})
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(
+            status_code=500,
+            content={"message": "Internal Server Error", "error": str(e)},
+        )
+
 @course_router.post('/add_section')
 @authenticate_request
 def add_section(request: Request, section: AddSectionSchema, db: Session = Depends(get_db), current_user=None):
