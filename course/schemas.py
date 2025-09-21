@@ -58,6 +58,8 @@ class SectionSchema(BaseModel):
     academic_year_name: str | None
     course_id: int
     course_name: str | None
+    capacity: int | None
+    student_count: int | None
 
 class SectionListResponse(BaseModel):
     message: str

@@ -278,11 +278,22 @@ async def get_sections(request: Request, sectionReq: PaginationGetSchema, db: Se
         }.union({section.updated_by for section in sections})
         all_ac_year_ids = {section.academic_year for section in sections}
         all_course_ids = {section.course_id for section in sections}
+        all_section_ids = {section.id for section in sections}
 
         ac_map = {ac.id: ac.name for ac in db.query(AcademicYear.id, AcademicYear.name).filter(AcademicYear.id.in_(all_ac_year_ids)).all()}
 
         course_map = {course.id: course.name for course in db.query(Course.id, Course.name).filter(Course.id.in_(all_course_ids)).all()}
-
+        student_count_rows = (
+            db.query(Students.section_id, func.count(Students.id))
+            .filter(
+                Students.section_id.in_(all_section_ids),
+                Students.status == 1,
+                Students.institute_id == ins_id,
+            )
+            .group_by(Students.section_id)
+            .all()
+        )
+        student_count_map = {section_id: count for section_id, count in student_count_rows} 
         user_map = {
             user.id: {
                 "first_name": user.first_name,
@@ -319,6 +330,8 @@ async def get_sections(request: Request, sectionReq: PaginationGetSchema, db: Se
                     "academic_year_name": academic_year_name,
                     "course_id": section.course_id,
                     "course_name": course_name,
+                    "capacity": section.capacity,
+                    "student_count": int(student_count_map.get(section.id, 0))
                 }
             )
         return JSONResponse(status_code=200, content={"data": all_data, "total": math.ceil(total_section / page_limit)})
