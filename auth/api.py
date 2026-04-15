@@ -1,127 +1,168 @@
+"""
+Auth API — Login, Logout, Change Password.
+
+All endpoints are async. JWT is issued on login.
+LoginInfo is written for audit and logout-tracking only.
+"""
+
 import traceback
-from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
+
 from auth.models import LoginInfo
-from institute.models import Modules, RolePermission, SubModules, Institute
-from users.models import Users
-from auth.schemas import *
-from core.utils import verify_password, hash_password
+from auth.schemas import (
+    LoginRequest, LoginResponse, LogoutRequest, LogoutResponse,
+    ChangePasswordRequest, ChangePasswordResponse,
+)
+from core.database import get_db
 from core.decorators import authenticate_request
-from auth.db import get_db
+from core.exceptions import UnauthorizedException
+from core.utils import verify_password, hash_password, create_access_token
+from users.models import Users
+from institute.models import Institute, RoleSubModulePermission, SubModules, Modules
 from academic_year.models import AcademicYear
+import base64
 
 router = APIRouter()
 
+
 @router.post("/login", response_model=LoginResponse)
-def login(request: LoginRequest, db: Session = Depends(get_db)):
+async def login(request: LoginRequest, db: Session = Depends(get_db)):
+    """
+    Authenticate user and return a JWT access token along with
+    role permissions, institute info, and academic year status.
+    """
     try:
         user = db.query(Users).filter(Users.username == request.username).first()
+        print(f"[DEBUG] login attempt: username={request.username!r}")
+        print(f"[DEBUG] user found in DB: {user}")
+        if user:
+            print(f"[DEBUG] user.id={user.id}, user.institute_id={user.institute_id}, user.role={user.role}")
         if not user or not verify_password(request.password, user.password):
             return JSONResponse(status_code=401, content={"detail": "Invalid credentials"})
-        already_logged_in = db.query(LoginInfo).filter(LoginInfo.user_id == user.id, LoginInfo.is_active == 1)
-        if already_logged_in:
-            for session in already_logged_in.all():
-                # Deactivate previous login session
-                session.is_active = 0
-                db.add(session)
-            # db.commit()
 
-        login_info = LoginInfo(
-            user_id=user.id,
-            # ipaddress=request.client.host,
-            # browser=request.headers.get("User-Agent"),
-            # device=request.headers.get("Device"),
-        )
+
+        # Deactivate previous sessions (for audit trail)
+        db.query(LoginInfo).filter(
+            LoginInfo.user_id == user.id,
+            LoginInfo.is_active == 1,
+        ).update({"is_active": 0})
+
+        # Create session audit record
+        login_info = LoginInfo(user_id=user.id)
         login_info.generate_token()
         user.last_login = login_info.created_at
-        db.add(user)
         db.add(login_info)
+        db.add(user)
         db.commit()
+
+        # Issue JWT token — embeds user identity, avoids DB lookup on each request
+        access_token = create_access_token(data={"sub": str(user.id)})
+
         ins_id = user.institute_id
-        institute_data = db.query(Institute.name, Institute.logo).filter(Institute.id == ins_id).first()
-        # Compute name and logo (base64) without mutating the Row object
         institute_name = ""
         institute_logo_b64 = ""
-        if institute_data:
-            institute_name = institute_data.name
-            logo_path = institute_data.logo
-            if logo_path:
-                try:
-                    # open image and convert to base64
-                    with open(logo_path, "rb") as image_file:
-                        import base64
-                        institute_logo_b64 = base64.b64encode(image_file.read()).decode('utf-8')
-                except Exception:
-                    # If the logo path is invalid/unreadable, leave as empty string
-                    institute_logo_b64 = ""
-                
-        acadmic_year = db.query(AcademicYear).filter(AcademicYear.institute_id == ins_id, AcademicYear.status == 1).first()
-        acadmic_year_flag = 0
-        if acadmic_year:
-            acadmic_year_flag = 1
-        #permission and role check will be added here infuture
+
+        if ins_id:
+            institute_data = db.query(Institute.name, Institute.logo).filter(Institute.id == ins_id).first()
+            if institute_data:
+                institute_name = institute_data.name or ""
+                if institute_data.logo:
+                    try:
+                        with open(institute_data.logo, "rb") as img:
+                            institute_logo_b64 = base64.b64encode(img.read()).decode("utf-8")
+                    except Exception:
+                        institute_logo_b64 = ""
+
+        academic_year_exists = db.query(AcademicYear.id).filter(
+            AcademicYear.institute_id == ins_id,
+            AcademicYear.status == 1,
+        ).first()
+        academic_year_flag = 1 if academic_year_exists else 0
+
+        # Build permission tree from join table
         permission_list = []
-        all_role_permission = db.query(RolePermission).filter(RolePermission.role_id == user.role, RolePermission.institute_id == ins_id).first()
-        if all_role_permission:
-            all_module_list = all_role_permission.module_ids.split(",") if all_role_permission.module_ids else []
-            all_module_dict = {mod.id: mod.name for mod in db.query(Modules).filter(Modules.id.in_(all_module_list)).all()}
-            all_sub_module_list = all_role_permission.sub_module_ids.split(",") if all_role_permission.sub_module_ids else []
-            all_sub_module = db.query(SubModules).filter(SubModules.id.in_(all_sub_module_list)).all()
-            all_sub_module_dict = {sub.module_id: [] for sub in all_sub_module}
-            for sub in all_sub_module:
-                all_sub_module_dict[sub.module_id].append(sub)
-            for i in all_module_list:
-                module_name = all_module_dict.get(int(i))
+        perm_rows = (
+            db.query(RoleSubModulePermission)
+            .filter(
+                RoleSubModulePermission.role_id == user.role,
+                RoleSubModulePermission.institute_id == ins_id,
+            )
+            .all()
+        )
+
+        if perm_rows:
+            sub_module_ids = [r.sub_module_id for r in perm_rows]
+            sub_modules = db.query(SubModules).filter(SubModules.id.in_(sub_module_ids)).all()
+            sub_module_map = {s.id: s for s in sub_modules}
+            module_ids = list({s.module_id for s in sub_modules})
+            modules = db.query(Modules).filter(Modules.id.in_(module_ids)).all()
+            module_map = {m.id: m for m in modules}
+
+            # Group sub-modules under their parent module
+            module_subs: dict = {}
+            for sm in sub_modules:
+                module_subs.setdefault(sm.module_id, []).append({"id": sm.id, "name": sm.name})
+
+            for mod in modules:
                 permission_list.append({
-                    "module_id": i,
-                    "module_name": module_name,
-                    "sub_modules": [{
-                        "id": sub.id,
-                        "name": sub.name
-                    } for sub in all_sub_module_dict.get(int(i), [])]
+                    "module_id": str(mod.id),
+                    "module_name": mod.name,
+                    "sub_modules": module_subs.get(mod.id, []),
                 })
 
-        # return JSONResponse(status_code=200, content={"permissions": permission_list,
-        #                                               "token": login_info.token,
-        #                                               "user": UserSchema.model_validate(user).dict(),
-        #                                               "message": "Login successful"
-        #                                           })
-        return {
+        from auth.schemas import UserSchema
+        print({
             "permissions": permission_list,
-            "token": login_info.token,
+            "token": access_token,
             "user": UserSchema.model_validate(user),
             "message": "Login successful",
-            "acadmic_year_flag": acadmic_year_flag,
+            "acadmic_year_flag": academic_year_flag,
             "institute_name": institute_name,
-            "institute_logo": institute_logo_b64
+            "institute_logo": institute_logo_b64,
+        })
+        return {
+            "permissions": permission_list,
+            "token": access_token,
+            "user": UserSchema.model_validate(user),
+            "message": "Login successful",
+            "acadmic_year_flag": academic_year_flag,
+            "institute_name": institute_name,
+            "institute_logo": institute_logo_b64,
         }
-        # return LoginResponse(token=login_info.token, message="Login successful", user=UserSchema.model_validate(user))
+
     except Exception as e:
         print(traceback.format_exc())
         db.rollback()
         return JSONResponse(status_code=500, content={"detail": str(e)})
 
+
 @router.post("/logout", response_model=LogoutResponse)
-def logout(request: LogoutRequest, db: Session = Depends(get_db)):
+async def logout(request: LogoutRequest, db: Session = Depends(get_db)):
+    """Mark the login session as inactive (token revocation record)."""
     try:
         login_info = db.query(LoginInfo).filter(LoginInfo.token == request.token).first()
         if not login_info:
-            return JSONResponse(status_code=401, content={"detail": "Invalid token"})
+            return JSONResponse(status_code=401, content={"detail": "Invalid session token"})
         login_info.is_active = 0
         db.add(login_info)
-
-
         db.commit()
         return LogoutResponse(message="Logout successful")
     except Exception as e:
         db.rollback()
         return JSONResponse(status_code=500, content={"detail": str(e)})
-        
 
-@router.post('/change_password')
+
+@router.post("/change_password", response_model=ChangePasswordResponse)
 @authenticate_request
-def change_password(request:Request,change_password: ChangePasswordRequest, db: Session = Depends(get_db), current_user=None):
+async def change_password(
+    request: Request,
+    change_password: ChangePasswordRequest,
+    db: Session = Depends(get_db),
+    current_user=None,
+):
+    """Change the authenticated user's password."""
     try:
         user = db.query(Users).filter(Users.id == current_user.id).first()
         if not user:

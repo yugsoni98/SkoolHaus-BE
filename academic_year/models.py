@@ -1,19 +1,20 @@
-from sqlalchemy import Column, Integer, String, DateTime
-import datetime
-import secrets
-from academic_year.db import Base
+"""
+Academic Year module models.
+"""
+
+from sqlalchemy import Column, Integer, String, Date
+from core.database import Base
+from core.base_models import InstituteMixin
 
 
-class AcademicYear(Base):
+class AcademicYear(InstituteMixin, Base):
+    """
+    Represents an academic session for an institute (e.g. 2024-2025).
+    status: 1=active, 0=deleted, 2=archived
+    """
     __tablename__ = "academic_year"
 
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String, index=True)
-    start_date = Column(DateTime, nullable=False)
-    end_date = Column(DateTime, nullable=False)
-    status = Column(Integer, default=1)  # 1 for active, 0 for inactive
-    institute_id = Column(Integer, nullable=False)  # Foreign key to Institute
-    created_at = Column(DateTime, default=datetime.datetime.now)
-    updated_at = Column(DateTime, default=datetime.datetime.now)
-    created_by = Column(Integer, nullable=False)  # Foreign key to User
-    updated_by = Column(Integer, nullable=False)  # Foreign key to User
+    name = Column(String(255), nullable=False)      # auto-generated: "{start_year}-{end_year}"
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
