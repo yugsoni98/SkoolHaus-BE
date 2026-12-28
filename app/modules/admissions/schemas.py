@@ -105,3 +105,25 @@ class StatusIn(BaseModel):
 class AssessmentIn(BaseModel):
     note: str = Field(min_length=3, max_length=500)
     score: int | None = Field(default=None, ge=0, le=100)
+
+
+class DrawIn(BaseModel):
+    grade_level: str = Field(max_length=8)
+    pool: Literal["general", "rte"]
+    seed: str | None = Field(default=None, min_length=8, max_length=64)
+
+
+class EnrolIn(BaseModel):
+    section_id: uuid.UUID
+    admission_date: date | None = None
+    exception_reason: str | None = Field(default=None, min_length=10, max_length=300)
+    board_reference: str | None = Field(default=None, max_length=100)
+
+
+class OtpIn(BaseModel):
+    phone: str = Field(max_length=20)
+
+
+class PublicApplicationIn(ApplicationIn):
+    challenge_id: uuid.UUID
+    code: str = Field(min_length=6, max_length=6)

@@ -9,21 +9,24 @@ from sqlalchemy import func, select
 from app.core.http.deps import TenantDB
 from app.core.http.errors import Forbidden, NotFound, ValidationFailed
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
-from app.modules.admissions import service
-from app.modules.admissions.models import AdmissionCycle, Application, Enquiry
+from app.modules.admissions import draw, enrol, service
+from app.modules.admissions.models import AdmissionCycle, Application, Enquiry, SeatDraw
 from app.modules.admissions.schemas import (
     ApplicationIn,
     AssessmentIn,
     CycleIn,
     CyclePatch,
+    DrawIn,
     EnquiryIn,
     EnquiryPatch,
+    EnrolIn,
     SeatsIn,
     StatusIn,
 )
 from app.modules.audit.writer import audit
 from app.modules.identity.normalise import normalise_phone
-from app.modules.people.settings import AdmissionsSettings
+from app.modules.people.router import SUBJECT_CHECKS
+from app.modules.people.settings import AdmissionsSettings, PeopleSettings
 from app.modules.platform import settings_store
 
 router = APIRouter()
@@ -286,3 +289,72 @@ async def assess(
         changes={"score": body.score},
     )
     return service.application_out(app)
+
+
+# Draw and enrolment -------------------------------------------------------------------
+
+
+@router.post("/cycles/{cycle_id}/draw", status_code=201, dependencies=[require(DECIDE)])
+async def run_draw(
+    cycle_id: uuid.UUID, body: DrawIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    cycle = await _cycle(db, actor, cycle_id, DECIDE)
+    s = await admissions_settings(request, db, actor, cycle.school_id)
+    row = await draw.run(db, cycle, body.grade_level, body.pool, body.seed, s, actor.account_id)
+    return draw.draw_out(row)
+
+
+@router.get("/cycles/{cycle_id}/draws", dependencies=[require(R)])
+async def list_draws(cycle_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
+    cycle = await _cycle(db, actor, cycle_id, R)
+    rows = (await db.execute(select(SeatDraw).where(SeatDraw.cycle_id == cycle.id))).scalars()
+    return {"items": [draw.draw_out(r) for r in rows]}
+
+
+@router.get("/draws/{draw_id}/verify", dependencies=[require(R)])
+async def verify_draw(draw_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    row = await db.get(SeatDraw, draw_id)
+    if row is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, R, row.school_id)
+    return await draw.verify(db, row.id)
+
+
+@router.post("/applications/{application_id}/enrol", dependencies=[require(W)])
+async def enrol_application(
+    application_id: uuid.UUID, body: EnrolIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    app = await _application(db, actor, application_id, W)
+    if not actor.scope_for("people.student.manage").covers_school(app.school_id):
+        raise Forbidden(details={"missing": ["people.student.manage"]})
+    settings: PeopleSettings = await settings_store.read(
+        db, request.app.state.registry, actor.org_id, app.school_id, "people"
+    )
+    student = await enrol.enrol(
+        db,
+        app,
+        body.section_id,
+        body.admission_date,
+        settings,
+        body.exception_reason,
+        body.board_reference,
+        actor.account_id,
+    )
+    return {
+        "application": service.application_out(app),
+        "student_id": str(student.id),
+        "admission_number": student.admission_number,
+    }
+
+
+async def _application_subject(
+    db: TenantDB, actor: Actor, subject_id: uuid.UUID, code: str
+) -> uuid.UUID:
+    app = await service.get_application(db, subject_id)
+    _school(actor, code, app.school_id)
+    return app.school_id
+
+
+SUBJECT_CHECKS["application"] = _application_subject

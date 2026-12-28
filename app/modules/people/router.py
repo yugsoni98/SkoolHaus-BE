@@ -601,7 +601,7 @@ async def _read_body(request: Request) -> bytes:
     "/{subject_type}s/{subject_id}/documents", status_code=201, dependencies=[require(D_W)]
 )
 async def upload_document(
-    subject_type: Literal["student", "guardian"],
+    subject_type: Literal["student", "guardian", "application"],
     subject_id: uuid.UUID,
     request: Request,
     actor: CurrentActor,
@@ -629,6 +629,15 @@ async def student_documents(
         "items": [documents.document_out(d) for d in docs],
         "checklist": await documents.student_checklist(db, student),
     }
+
+
+@router.get("/applications/{application_id}/documents", dependencies=[require(D_R)])
+async def application_documents(
+    application_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    await SUBJECT_CHECKS["application"](db, actor, application_id, D_R)
+    docs = await documents.for_subject(db, "application", application_id)
+    return {"items": [documents.document_out(d) for d in docs]}
 
 
 @router.get("/guardians/{guardian_id}/documents", dependencies=[require(D_R)])
