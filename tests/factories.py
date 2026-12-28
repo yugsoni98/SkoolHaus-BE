@@ -19,6 +19,10 @@ async def make_org(db: AsyncSession, name: str = "Org") -> uuid.UUID:
         ),
         {"id": org_id, "name": f'{{"en": "{name}"}}'},
     )
+    await db.execute(
+        text("INSERT INTO tenant_route (org_id, database_key) VALUES (:id, 'shared')"),
+        {"id": org_id},
+    )
     return org_id
 
 

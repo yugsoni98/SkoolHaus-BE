@@ -86,9 +86,12 @@ def error_body(
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(request: Request, exc: AppError) -> JSONResponse:
-        return JSONResponse(
+        response = JSONResponse(
             error_body(exc.code, exc.message, exc.details, request), status_code=exc.status_code
         )
+        if isinstance(exc, RateLimited) and "retry_after" in exc.details:
+            response.headers["Retry-After"] = str(exc.details["retry_after"])
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:

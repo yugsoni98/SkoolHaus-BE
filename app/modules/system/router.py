@@ -10,6 +10,12 @@ from app.core.modules.registry import ModuleRegistry
 router = APIRouter()
 
 
+def _self() -> Any:
+    from app.modules.access.actor import self_only
+
+    return self_only()
+
+
 def _registry(request: Request) -> ModuleRegistry:
     registry: ModuleRegistry = request.app.state.registry
     return registry
@@ -32,7 +38,7 @@ async def module_catalogue(request: Request) -> dict[str, list[dict[str, Any]]]:
     }
 
 
-@router.get("/modules/enabled")
+@router.get("/modules/enabled", dependencies=[_self()])
 async def modules_enabled(
     request: Request, ctx: Tenant, db: TenantDB
 ) -> dict[str, list[dict[str, Any]]]:

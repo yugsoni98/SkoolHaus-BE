@@ -122,9 +122,13 @@ async def test_guard_returns_not_enabled(client: httpx.AsyncClient) -> None:
 
     demo.include_router(router, prefix="/api/v1/demo", dependencies=[require_module("demo")])
     transport = httpx.ASGITransport(app=demo, raise_app_exceptions=False)
-    from app.core.db.ids import uuid7
+    from app.modules.access import actor  # noqa: F401  installs the tenant resolver
+    from tests.access_helpers import make_member, make_org_setup
+    from tests.identity_helpers import bearer, token_for
 
-    headers = {"X-Dev-Org-Id": str(uuid7()), "X-School-Id": str(uuid7())}
+    setup = await make_org_setup()
+    member = await make_member(setup, "school_admin")
+    headers = bearer(await token_for(setup.org_id, member), setup.jaipur)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
         r = await c.get("/api/v1/demo/ping", headers=headers)
     assert r.status_code == 404

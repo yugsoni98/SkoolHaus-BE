@@ -42,14 +42,14 @@ def _run(fn: Any) -> Any:
 
 @pytest.fixture
 def clean() -> Iterator[None]:
-    SEEN.clear()
-    yield
-
     async def wipe(s: async_sessionmaker[AsyncSession]) -> None:
         async with s() as session, session.begin():
             for model in (ProcessedEvent, DeadLetter, OutboxEvent):
                 await session.execute(delete(model))
 
+    SEEN.clear()
+    _run(wipe)
+    yield
     _run(wipe)
 
 

@@ -2,7 +2,6 @@ import os
 
 TEST_DB = "classhive_test"
 os.environ.setdefault("APP_ENV", "test")
-os.environ.setdefault("DEV_TENANT_HEADER", "true")
 os.environ.setdefault(
     "DATABASE_URL", f"postgresql+asyncpg://classhive_app:classhive_app@localhost:5432/{TEST_DB}"
 )
@@ -13,6 +12,9 @@ os.environ.setdefault(
 os.environ.setdefault("REDIS_URL", "redis://localhost:6379/14")
 os.environ.setdefault("CELERY_BROKER_URL", "redis://localhost:6379/15")
 os.environ.setdefault("CELERY_EAGER", "true")
+os.environ.setdefault("ARGON2_TIME_COST", "1")
+os.environ.setdefault("ARGON2_MEMORY_KIB", "8192")
+os.environ.setdefault("ARGON2_PARALLELISM", "1")
 
 from collections.abc import AsyncIterator  # noqa: E402
 
@@ -32,6 +34,13 @@ def alembic_config() -> Config:
     cfg = Config("alembic.ini")
     cfg.attributes["url"] = get_settings().database_migration_url
     return cfg
+
+
+@pytest.fixture(scope="session", autouse=True)
+def clean_redis() -> None:
+    import redis
+
+    redis.Redis.from_url(get_settings().redis_url).flushdb()
 
 
 @pytest.fixture(scope="session", autouse=True)

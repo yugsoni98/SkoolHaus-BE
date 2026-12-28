@@ -11,5 +11,9 @@ manifest = ModuleManifest(
     permissions=(
         PermissionDef("platform.school.read", "See schools of the organisation"),
         PermissionDef("platform.module.manage", "Switch modules on or off for a school"),
+        PermissionDef(
+            "platform.organisation.manage",
+            "Change organisation settings, such as ClassHive support access",
+        ),
     ),
 )
