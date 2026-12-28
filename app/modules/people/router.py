@@ -99,27 +99,24 @@ async def list_students(
     cursor: str | None = None,
     limit: int = 50,
 ) -> dict[str, object]:
-    stmt = (
-        select(Student, Person, Enrolment)
-        .join(Person, Person.id == Student.person_id)
-        .outerjoin(Enrolment, Enrolment.student_id == Student.id)
-        .outerjoin(AcademicYear, AcademicYear.id == Enrolment.year_id)
-        .where(visibility.condition(actor, S_R))
-    )
+    # Two steps, so the plan never depends on fresh table statistics: first the page of
+    # student ids, driven by the student table alone, then their names and enrolments.
+    stmt = select(Student.id).where(visibility.condition(actor, S_R))
+    place = select(Enrolment.student_id)
     if year_id:
-        stmt = stmt.where(Enrolment.year_id == year_id)
-    else:
-        stmt = stmt.where((AcademicYear.status == "active") | (Enrolment.id.is_(None)))
+        place = place.where(Enrolment.year_id == year_id)
+    if class_id:
+        place = place.where(Enrolment.class_id == class_id)
+    if section_id:
+        place = place.where(Enrolment.section_id == section_id)
+    if rte is not None:
+        place = place.where(Enrolment.rte.is_(rte))
+    if year_id or class_id or section_id or rte is not None:
+        stmt = stmt.where(Student.id.in_(place))
     if school_id:
         stmt = stmt.where(Student.school_id == school_id)
-    if class_id:
-        stmt = stmt.where(Enrolment.class_id == class_id)
-    if section_id:
-        stmt = stmt.where(Enrolment.section_id == section_id)
     if status:
         stmt = stmt.where(Student.status == status)
-    if rte is not None:
-        stmt = stmt.where(Enrolment.rte.is_(rte))
     if q:
         term = q.strip().lower()
         if any(ch.isdigit() for ch in term):  # numbers match exactly, never fuzzily
@@ -129,23 +126,48 @@ async def list_students(
                 Student.search_text.contains(term, autoescape=True)
                 | Student.search_text.op("%>")(term)
             )
-    rows: list[Any] = list((await db.execute(paginate(stmt, Student.id, cursor, limit))).all())  # type: ignore[arg-type]
-    rows, nxt = page_from_rows(rows, limit, lambda r: r[0].id)
-    items = [
-        {
-            "id": str(s.id),
-            "school_id": str(s.school_id),
-            "name": students.full_name(p),
-            "admission_number": s.admission_number,
-            "status": s.status,
-            "gender": p.gender,
-            "birth_date": p.birth_date.isoformat() if p.birth_date else None,
-            "section_id": str(e.section_id) if e else None,
-            "roll_number": e.roll_number if e else None,
-            "rte": e.rte if e else None,
-        }
-        for s, p, e in rows
-    ]
+    ids = list((await db.execute(paginate(stmt, Student.id, cursor, limit))).scalars())
+    ids, nxt = page_from_rows(ids, limit, lambda r: r)
+    kids = {
+        s.id: s for s in (await db.execute(select(Student).where(Student.id.in_(ids)))).scalars()
+    }
+    people = {
+        p.id: p
+        for p in (
+            await db.execute(
+                select(Person).where(Person.id.in_([k.person_id for k in kids.values()]))
+            )
+        ).scalars()
+    }
+    found = {sid: (k, people[k.person_id]) for sid, k in kids.items()}
+    places: dict[uuid.UUID, Enrolment] = {}
+    enrolments = select(Enrolment).where(Enrolment.student_id.in_(ids))
+    if year_id:
+        enrolments = enrolments.where(Enrolment.year_id == year_id)
+    else:
+        enrolments = enrolments.join(AcademicYear, AcademicYear.id == Enrolment.year_id).where(
+            AcademicYear.status == "active"
+        )
+    for e in (await db.execute(enrolments)).scalars():
+        places[e.student_id] = e
+    items = []
+    for sid in ids:
+        s, p = found[sid]
+        place_row = places.get(sid)
+        items.append(
+            {
+                "id": str(s.id),
+                "school_id": str(s.school_id),
+                "name": students.full_name(p),
+                "admission_number": s.admission_number,
+                "status": s.status,
+                "gender": p.gender,
+                "birth_date": p.birth_date.isoformat() if p.birth_date else None,
+                "section_id": str(place_row.section_id) if place_row else None,
+                "roll_number": place_row.roll_number if place_row else None,
+                "rte": place_row.rte if place_row else None,
+            }
+        )
     return {"items": items, "next_cursor": nxt}
 
 
