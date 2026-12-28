@@ -1,0 +1,14 @@
+from app.core.modules.manifest import ModuleManifest, PermissionDef
+
+manifest = ModuleManifest(
+    key="platform",
+    name={"en": "Platform", "hi": "प्लेटफ़ॉर्म"},
+    version="0.1.0",
+    kind="core",
+    depends_on=("system",),
+    router="app.modules.platform.router:router",
+    permissions=(
+        PermissionDef("platform.school.read", "See schools of the organisation"),
+        PermissionDef("platform.module.manage", "Switch modules on or off for a school"),
+    ),
+)

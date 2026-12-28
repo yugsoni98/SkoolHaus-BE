@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterator
 
 import pytest
 
@@ -13,6 +14,14 @@ def test_mask_text_masks_phone_and_email() -> None:
     assert "a***@example.com" in out
 
 
+@pytest.fixture
+def json_logs() -> Iterator[None]:
+    configure_logging("INFO", json=True)
+    yield
+    configure_logging("INFO", json=False)
+
+
+@pytest.mark.usefixtures("json_logs")
 def test_secrets_never_reach_log_output(capsys: pytest.CaptureFixture[str]) -> None:
     configure_logging("INFO", json=True)
     log = get_logger("t")

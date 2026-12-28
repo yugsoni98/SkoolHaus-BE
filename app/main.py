@@ -12,7 +12,8 @@ from app.core.db.engine import check_database, check_migrations_at_head
 from app.core.http import health
 from app.core.http.errors import install_error_handlers
 from app.core.http.middleware import RequestContextMiddleware
-from app.core.logging import configure_logging
+from app.core.logging import configure_logging, get_logger
+from app.core.modules.registry import ModuleRegistry, discover
 from app.core.redis import check_redis
 
 
@@ -20,8 +21,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_json)
 
+    registry = ModuleRegistry(discover(settings.enabled_modules))
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        from app.core.db.session import unit_of_work
+        from app.core.modules.catalogue import sync_catalogue
+
+        try:
+            async with unit_of_work() as session:
+                await sync_catalogue(session, registry)
+        except Exception as exc:  # the API still serves health checks
+            get_logger("startup").error("catalogue_sync_failed", error=type(exc).__name__)
         yield
 
     app = FastAPI(
@@ -52,6 +63,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     health.register_check("migrations", check_migrations_at_head)
     health.register_check("redis", check_redis)
     app.include_router(health.router)
+    app.state.registry = registry
+    registry.mount(app)
     return app
 
 
