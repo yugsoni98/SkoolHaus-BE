@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
 from app.core.config import Settings, get_settings
+from app.core.db.engine import check_database, check_migrations_at_head
 from app.core.http import health
 from app.core.http.errors import install_error_handlers
 from app.core.http.middleware import RequestContextMiddleware
@@ -47,6 +48,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.add_middleware(RequestContextMiddleware, hsts=settings.is_deployed)
     install_error_handlers(app)
+    health.register_check("database", check_database)
+    health.register_check("migrations", check_migrations_at_head)
     health.register_check("redis", check_redis)
     app.include_router(health.router)
     return app
