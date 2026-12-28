@@ -146,6 +146,9 @@ class Invoice(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     concession: Mapped[int] = mapped_column(Paise, default=0)
     late_fee: Mapped[int] = mapped_column(Paise, default=0)
     paid: Mapped[int] = mapped_column(Paise, default=0)
+    carried_to_year_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("academic_year.id"), default=None
+    )
 
     @property
     def due(self) -> int:
@@ -248,6 +251,7 @@ class ReconIssue(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     __tablename__ = "recon_issue"
 
     kind: Mapped[str] = mapped_column(String(30))
+    ref: Mapped[str] = mapped_column(String(80), default="")  # the gateway's payment id
     on_date: Mapped[date]
     gateway_order_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("gateway_order.id"), default=None

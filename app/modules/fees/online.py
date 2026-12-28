@@ -222,6 +222,7 @@ async def _issue(
             org_id=acc.org_id,
             school_id=order.school_id if order else acc.school_id,
             kind=kind,
+            ref=str(detail.get("payment") or detail.get("refund") or "")[:80],
             on_date=date.today(),
             gateway_order_id=order.id if order else None,
             payment_id=payment.id if payment else None,

@@ -281,7 +281,8 @@ class StudentLeaveIn(BaseModel):
 
 
 class TcIn(BaseModel):
-    dues_cleared: bool
+    dues_cleared: bool = False  # used only where the fees module is off for the school
+    dues_override_reason: str | None = Field(default=None, min_length=10, max_length=300)
     reason_for_leaving: str | None = Field(default=None, max_length=200)
     conduct: str = Field(default="Good", max_length=60)
     qualified_for_promotion: Literal["yes", "no", "not_applicable"] = "not_applicable"

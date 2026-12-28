@@ -278,6 +278,8 @@ def invoice_out(inv: Invoice, lines: list[InvoiceLine] | None = None) -> dict[st
         "late_fee": inv.late_fee,
         "paid": inv.paid,
         "due": inv.due,
+        "year_id": str(inv.year_id),
+        "carried_to_year_id": str(inv.carried_to_year_id) if inv.carried_to_year_id else None,
     }
     if lines is not None:
         out["lines"] = [

@@ -12,7 +12,16 @@ from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound, ValidationFailed
 from app.modules.academic.models import AcademicYear
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
-from app.modules.fees import concessions, invoices, ledger, online, payments, structures
+from app.modules.fees import (
+    concessions,
+    invoices,
+    ledger,
+    online,
+    payments,
+    reconcile,
+    structures,
+    yearend,
+)
 from app.modules.fees.models import (
     Concession,
     FeeHead,
@@ -22,6 +31,7 @@ from app.modules.fees.models import (
     Invoice,
     InvoiceLine,
     Payment,
+    ReconIssue,
     StudentConcession,
 )
 from app.modules.fees.schemas import (
@@ -501,3 +511,86 @@ async def list_refunds(
         .limit(500)
     )
     return {"items": [online.refund_out(r) for r in rows.scalars()]}
+
+
+# Year end and reconciliation ----------------------------------------------------------
+
+yearend.register()
+
+
+class ResolveIn(BaseModel):
+    resolution: str = Field(min_length=3, max_length=300)
+
+
+@router.post("/years/{year_id}/carry-forward", dependencies=[require(I_G)])
+async def carry_forward(
+    year_id: uuid.UUID,
+    to_year_id: uuid.UUID,
+    actor: CurrentActor,
+    db: TenantDB,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Brings this year's open dues into the next year. A dry run only counts them."""
+    not_during_support(actor)
+    old, new = await db.get(AcademicYear, year_id), await db.get(AcademicYear, to_year_id)
+    if old is None or new is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, I_G, old.school_id)
+    return await yearend.carry_forward(db, old, new, dry_run)
+
+
+@router.post("/reconcile", dependencies=[require(P_R)])
+async def run_reconcile(
+    school_id: uuid.UUID, on: date, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """The nightly check, run by hand for one day."""
+    not_during_support(actor)
+    _school(actor, P_R, school_id)
+
+    async def settings_for(sid: uuid.UUID) -> FeesSettings:
+        return await fees_settings(request, db, actor, sid)
+
+    return await reconcile.reconcile_school(db, school_id, on, settings_for)
+
+
+def _issue_out(r: ReconIssue) -> dict[str, Any]:
+    return {
+        "id": str(r.id),
+        "kind": r.kind,
+        "on_date": r.on_date.isoformat(),
+        "payment_id": str(r.payment_id) if r.payment_id else None,
+        "gateway_order_id": str(r.gateway_order_id) if r.gateway_order_id else None,
+        "detail": r.detail,
+        "resolved": r.resolved_at is not None,
+        "resolution": r.resolution,
+    }
+
+
+@router.get("/recon-issues", dependencies=[require(I_R)])
+async def list_issues(
+    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB, open_only: bool = True
+) -> dict[str, object]:
+    _school(actor, I_R, school_id)
+    stmt = select(ReconIssue).where(ReconIssue.school_id == school_id)
+    if open_only:
+        stmt = stmt.where(ReconIssue.resolved_at.is_(None))
+    rows = await db.execute(stmt.order_by(ReconIssue.on_date.desc()).limit(500))
+    return {"items": [_issue_out(r) for r in rows.scalars()]}
+
+
+@router.post("/recon-issues/{issue_id}/resolve", dependencies=[require(P_R)])
+async def resolve_issue(
+    issue_id: uuid.UUID, body: ResolveIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    from datetime import UTC, datetime
+
+    not_during_support(actor)
+    row = await db.get(ReconIssue, issue_id)
+    if row is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, P_R, row.school_id)
+    row.resolved_at = datetime.now(UTC)
+    row.resolution = body.resolution
+    row.updated_by = actor.account_id
+    await db.flush()
+    return _issue_out(row)
