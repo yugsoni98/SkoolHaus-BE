@@ -35,6 +35,15 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute("DROP INDEX uq_recon_issue")
     op.drop_column("recon_issue", "ref")
+    # the old key can't hold issues from two schools on one day; keep the first of each
+    op.execute("ALTER TABLE recon_issue NO FORCE ROW LEVEL SECURITY")
+    op.execute(
+        "DELETE FROM recon_issue a USING recon_issue b WHERE a.ctid > b.ctid "
+        "AND a.kind = b.kind AND a.on_date = b.on_date "
+        "AND a.gateway_order_id IS NOT DISTINCT FROM b.gateway_order_id "
+        "AND a.payment_id IS NOT DISTINCT FROM b.payment_id"
+    )
+    op.execute("ALTER TABLE recon_issue FORCE ROW LEVEL SECURITY")
     op.create_unique_constraint(
         "uq_recon_issue_kind_gateway_order_id_payment_id_on_date",
         "recon_issue",
