@@ -4,5 +4,6 @@ from app.core.db.base import Base
 
 
 def load_all_models() -> type[Base]:
-    # Modules add their models here as they are built (B0.4 onwards).
+    import app.modules.platform.models  # noqa: F401
+
     return Base

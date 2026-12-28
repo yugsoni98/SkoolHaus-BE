@@ -8,8 +8,8 @@ def enable_tenant_rls(table: str, column: str = "org_id") -> None:
     op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
     op.execute(
         f"CREATE POLICY tenant_isolation ON {table} "
-        f"USING ({column} = current_setting('app.org_id', true)::uuid) "
-        f"WITH CHECK ({column} = current_setting('app.org_id', true)::uuid)"
+        f"USING ({column} = NULLIF(current_setting('app.org_id', true), '')::uuid) "
+        f"WITH CHECK ({column} = NULLIF(current_setting('app.org_id', true), '')::uuid)"
     )
 
 
