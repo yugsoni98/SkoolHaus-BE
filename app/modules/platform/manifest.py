@@ -7,6 +7,7 @@ manifest = ModuleManifest(
     kind="core",
     depends_on=("system",),
     router="app.modules.platform.router:router",
+    event_handlers="app.modules.platform.events",
     permissions=(
         PermissionDef("platform.school.read", "See schools of the organisation"),
         PermissionDef("platform.module.manage", "Switch modules on or off for a school"),
