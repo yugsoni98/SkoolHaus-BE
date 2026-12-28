@@ -28,6 +28,7 @@ class Role(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):
     template_key: Mapped[str | None] = mapped_column(String(40), default=None)
     system: Mapped[bool] = mapped_column(Boolean, default=False)
     mfa_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    template_version: Mapped[int] = mapped_column(default=1)
 
 
 class RolePermission(TimestampMixin, OrgScoped, Base):

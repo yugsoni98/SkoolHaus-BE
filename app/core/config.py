@@ -37,6 +37,7 @@ class Settings(BaseSettings):
         "access",
         "audit",
         "platform_ops",
+        "academic",
     ]
     celery_eager: bool = False
     # Identity (B1)

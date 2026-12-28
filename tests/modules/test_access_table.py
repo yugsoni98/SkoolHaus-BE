@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.routing import iter_route_contexts
 from httpx import AsyncClient
 
-from app.modules.access.templates import TEMPLATES
+from app.modules.access.templates import TEMPLATES, codes_for
 from tests.access_helpers import make_member, make_org_setup
 from tests.identity_helpers import bearer, token_for
 
@@ -43,7 +43,7 @@ async def test_every_template_against_every_permission_route(
         scope = "self" if t.key in ("guardian", "student") else "organisation"
         account = setup.owner_id if t.key == "org_owner" else await make_member(setup, t.key, scope)
         h = bearer(await token_for(setup.org_id, account))
-        held = set(t.codes)
+        held = set(codes_for(t.key))
         for method, path, codes in routes:
             url = re.sub(r"\{[^}]+\}", str(uuid.uuid4()), path)
             kwargs = {"json": {}} if method in ("POST", "PATCH") else {}
