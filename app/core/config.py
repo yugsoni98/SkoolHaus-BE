@@ -44,6 +44,7 @@ class Settings(BaseSettings):
         "attendance",
         "comms",
         "home",
+        "timetable",
     ]
     celery_eager: bool = False
     # Identity (B1)

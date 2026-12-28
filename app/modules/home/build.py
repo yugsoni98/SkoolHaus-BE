@@ -287,11 +287,86 @@ async def teacher_day(
         out.append(item)
     cal = await upcoming(db, {y.id for _, _, y in rows}, today)
     any_comms = any("comms" in v for v in on.values())
+    years = {y.id: y for _, _, y in rows}
+    periods = await periods_today(db, account_id, list(years.values()), on, today)
     return {
         "date": today.isoformat(),
         "classes": out,
+        "periods_today": periods,
         "registers_to_take": sum(1 for x in out if x.get("register_taken_today") is False),
         "leave_waiting": sum(x.get("leave_waiting", 0) for x in out),
         "today": [entry_out(e) for e in cal if e.start_date <= today <= e.end_date],
         "unread_notices": await unread_notices(db, account_id) if any_comms else None,
     }
+
+
+async def periods_today(
+    db: AsyncSession,
+    account_id: uuid.UUID,
+    years: list[AcademicYear],
+    on: dict[uuid.UUID, set[str]],
+    today: date,
+) -> list[dict[str, Any]] | None:
+    """Today's periods from the published timetable, with substitutions this teacher covers
+    and those someone else covers for them."""
+    from app.modules.academic.models import Subject
+    from app.modules.timetable.models import Substitution, Timetable, TimetableSlot
+
+    ids = [y.id for y in years if "timetable" in on[y.school_id]]
+    if not ids:
+        return None
+    tts = list(
+        (
+            await db.execute(
+                select(Timetable.id).where(
+                    Timetable.year_id.in_(ids), Timetable.status == "published"
+                )
+            )
+        ).scalars()
+    )
+    if not tts:
+        return None
+    rows = (
+        await db.execute(
+            select(TimetableSlot, Subject, Section)
+            .join(Subject, Subject.id == TimetableSlot.subject_id)
+            .join(Section, Section.id == TimetableSlot.section_id)
+            .where(
+                TimetableSlot.timetable_id.in_(tts),
+                TimetableSlot.teacher_id == account_id,
+                TimetableSlot.day == today.weekday(),
+            )
+        )
+    ).all()
+    subs = (
+        await db.execute(
+            select(Substitution, Section)
+            .join(Section, Section.id == Substitution.section_id)
+            .where(
+                Substitution.on_date == today,
+                (Substitution.substitute_id == account_id)
+                | (Substitution.absent_teacher_id == account_id),
+            )
+        )
+    ).all()
+    away = {(s.section_id, s.period) for s, _ in subs if s.absent_teacher_id == account_id}
+    out: list[dict[str, Any]] = [
+        {
+            "period": slot.period,
+            "section": (sec.display_name or {}).get("en"),
+            "subject": sub.code,
+            "covered_by_someone_else": (slot.section_id, slot.period) in away,
+        }
+        for slot, sub, sec in rows
+    ]
+    out += [
+        {
+            "period": s.period,
+            "section": (sec.display_name or {}).get("en"),
+            "subject": None,
+            "substitution": True,
+        }
+        for s, sec in subs
+        if s.substitute_id == account_id
+    ]
+    return sorted(out, key=lambda x: int(x["period"]))
