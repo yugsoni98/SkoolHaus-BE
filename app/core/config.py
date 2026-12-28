@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     otel_enabled: bool = False
     otel_exporter_otlp_endpoint: str = ""
     sentry_dsn: str = ""
-    enabled_modules: list[str] = ["system", "platform", "identity"]
+    enabled_modules: list[str] = ["system", "platform", "identity", "access"]
     dev_tenant_header: bool = False
     celery_eager: bool = False
     # Identity (B1)

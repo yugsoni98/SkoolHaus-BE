@@ -32,6 +32,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             async with unit_of_work() as session:
                 await sync_catalogue(session, registry)
+                if "access" in registry.by_key:
+                    from app.modules.access.service import sync_permissions
+
+                    await sync_permissions(session, registry)
         except Exception as exc:  # the API still serves health checks
             get_logger("startup").error("catalogue_sync_failed", error=type(exc).__name__)
         yield
