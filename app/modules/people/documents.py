@@ -29,7 +29,7 @@ KINDS = (
     "police_verification",
     "other",
 )
-PURPOSES = ("apaar", "photo_public", "third_party_sharing", "marketing")
+PURPOSES = ("apaar", "photo_public", "third_party_sharing", "marketing", "whatsapp")
 # What a student's checklist asks for; a transfer certificate only when they came from
 # another school. Up to class 8 a missing one never blocks enrolment (RTE sections 5 and 14).
 STUDENT_NEEDS = ("birth_certificate", "photo")

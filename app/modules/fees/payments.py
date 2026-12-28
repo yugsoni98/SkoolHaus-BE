@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db.ids import uuid7
+from app.core.events.outbox import emit
 from app.core.files.sequences import format_number, next_number
 from app.core.http.errors import Conflict, NotFound, ValidationFailed
 from app.core.pdf import rupees, text_pdf
@@ -119,6 +120,20 @@ async def allocate(
     await db.flush()
 
 
+async def _received(db: AsyncSession, pay: Payment) -> None:
+    """For the receipt message. Ids and small facts only."""
+    await emit(
+        db,
+        "fees.payment.received",
+        {
+            "payment_id": str(pay.id),
+            "student_id": str(pay.student_id),
+            "amount": pay.amount,
+            "receipt": pay.receipt_number,
+        },
+    )
+
+
 async def collect(
     db: AsyncSession,
     student: Student,
@@ -162,6 +177,7 @@ async def collect(
         await allocate(
             db, pay, await family(db, student) if whole_family else [student.id], actor_id
         )
+        await _received(db, pay)
     await audit(
         db,
         "fees.payment.received",
@@ -183,6 +199,7 @@ async def clear_cheque(
     student = await db.get(Student, pay.student_id)
     assert student is not None
     await allocate(db, pay, await family(db, student) if whole_family else [student.id], actor_id)
+    await _received(db, pay)
     await audit(
         db,
         "fees.cheque.cleared",

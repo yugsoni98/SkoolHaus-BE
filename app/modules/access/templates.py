@@ -155,6 +155,15 @@ _B5_ALL = (
     "attendance.device.manage",
 )
 
+_B6_ALL = (
+    "comms.template.manage",
+    "comms.message.read",
+    "comms.usage.read",
+    "comms.notice.read",
+    "comms.notice.publish",
+    "comms.provider.manage",
+)
+
 ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
     2: {
         "org_owner": _B2_ALL,
@@ -241,6 +250,14 @@ ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
         "hr": ("attendance.staff.read", "attendance.staff.manage"),
         "guardian": ("attendance.read",),
         "student": ("attendance.read",),
+    },
+    6: {
+        "org_owner": _B6_ALL,
+        "school_admin": _B6_ALL,
+        "principal": _B6_ALL,
+        "front_desk": ("comms.message.read", "comms.notice.read"),
+        "class_teacher": ("comms.notice.read", "comms.notice.publish"),
+        "accountant": ("comms.message.read",),
     },
 }
 CURRENT_VERSION = max(ADDITIONS, default=1)
