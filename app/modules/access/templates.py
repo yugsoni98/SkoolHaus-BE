@@ -144,6 +144,17 @@ _B4_ALL = (
     "fees.report.read",
 )
 
+_B5_ALL = (
+    "attendance.read",
+    "attendance.mark",
+    "attendance.edit_late",
+    "attendance.leave.approve",
+    "attendance.report.read",
+    "attendance.staff.read",
+    "attendance.staff.manage",
+    "attendance.device.manage",
+)
+
 ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
     2: {
         "org_owner": _B2_ALL,
@@ -214,6 +225,22 @@ ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
         "front_desk": ("fees.invoice.read", "fees.payment.collect"),
         "class_teacher": ("fees.invoice.read",),
         "guardian": ("fees.invoice.read",),
+    },
+    5: {
+        "org_owner": _B5_ALL,
+        "school_admin": _B5_ALL,
+        "principal": _B5_ALL,
+        "class_teacher": (
+            "attendance.read",
+            "attendance.mark",
+            "attendance.leave.approve",
+            "attendance.report.read",
+        ),
+        "subject_teacher": ("attendance.read", "attendance.mark"),
+        "front_desk": ("attendance.read",),
+        "hr": ("attendance.staff.read", "attendance.staff.manage"),
+        "guardian": ("attendance.read",),
+        "student": ("attendance.read",),
     },
 }
 CURRENT_VERSION = max(ADDITIONS, default=1)

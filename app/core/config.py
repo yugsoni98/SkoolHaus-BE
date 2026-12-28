@@ -41,6 +41,7 @@ class Settings(BaseSettings):
         "people",
         "admissions",
         "fees",
+        "attendance",
     ]
     celery_eager: bool = False
     # Identity (B1)

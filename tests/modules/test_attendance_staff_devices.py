@@ -1,0 +1,141 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from httpx import AsyncClient
+
+from tests.access_helpers import make_member
+from tests.attendance_helpers import T, att_school, last_weekday
+from tests.fees_helpers import staff
+from tests.identity_helpers import bearer, token_for
+from tests.people_helpers import P
+
+IST = ZoneInfo("Asia/Kolkata")
+IC = f"{T}/iclock"
+
+
+async def _teacher_profile(client: AsyncClient, owner, setup):  # type: ignore[no-untyped-def]
+    acct = await make_member(setup, "subject_teacher", "sections")
+    r = await client.post(
+        f"{P}/staff",
+        headers=owner,
+        json={
+            "account_id": str(acct),
+            "designation": "PRT",
+            "main_school_id": str(setup.jaipur),
+            "joined_on": "2024-07-01",
+        },
+    )
+    assert r.status_code == 201, r.text
+    return acct, r.json()
+
+
+async def test_punch_machine_builds_staff_days(client: AsyncClient) -> None:
+    setup, owner, _, _, _, kids, _ = await att_school(client, pupils=1)
+    _acct, prof = await _teacher_profile(client, owner, setup)
+    dev = await client.post(
+        f"{T}/devices",
+        headers=owner,
+        json={"school_id": str(setup.jaipur), "serial": "CQZ7232460123", "name": "Main gate"},
+    )
+    assert dev.status_code == 201, dev.text
+    dup = await client.post(
+        f"{T}/devices",
+        headers=owner,
+        json={"school_id": str(setup.jaipur), "serial": "CQZ7232460123", "name": "Again"},
+    )
+    assert dup.json()["error"]["code"] == "attendance.device_taken"
+    await client.put(
+        f"{T}/device-users",
+        headers=owner,
+        json={"school_id": str(setup.jaipur), "pin": "101", "staff_id": prof["id"]},
+    )
+    await client.put(
+        f"{T}/device-users",
+        headers=owner,
+        json={"school_id": str(setup.jaipur), "pin": "5001", "student_id": kids[0]["id"]},
+    )
+
+    unknown = await client.get(f"{IC}/cdata", params={"SN": "NOPE123", "options": "all"})
+    assert unknown.status_code == 404
+    hello = await client.get(f"{IC}/cdata", params={"SN": "CQZ7232460123", "options": "all"})
+    assert hello.status_code == 200
+    assert hello.text.startswith("GET OPTION FROM: CQZ7232460123\n")
+    assert "ATTLOGStamp=0" in hello.text
+
+    day = last_weekday()
+    lines = "\n".join(
+        [
+            f"101\t{day} 08:55:10\t0\t1\t0\t0\t0",
+            f"101\t{day} 16:05:00\t1\t1\t0\t0\t0",
+            f"101\t{day} 12:00:00\t1\t1\t0\t0\t0",
+            f"5001\t{day} 07:50:00\t0\t15\t0\t0\t0",
+            f"999\t{day} 07:51:00\t0\t1",
+            "garbage line",
+        ]
+    )
+    r = await client.post(
+        f"{IC}/cdata",
+        params={"SN": "CQZ7232460123", "table": "ATTLOG", "Stamp": "9999"},
+        content=lines,
+    )
+    assert r.text == "OK: 5"
+    again = await client.post(
+        f"{IC}/cdata", params={"SN": "CQZ7232460123", "table": "ATTLOG"}, content=lines
+    )
+    assert again.text == "OK: 0"
+    assert (await client.get(f"{IC}/getrequest", params={"SN": "CQZ7232460123"})).text == "OK"
+    assert (
+        "ATTLOGStamp=9999" in (await client.get(f"{IC}/cdata", params={"SN": "CQZ7232460123"})).text
+    )
+
+    hr = await staff(setup, "hr")
+    days = (
+        await client.get(
+            f"{T}/staff/day", headers=hr, params={"school_id": str(setup.jaipur), "on": str(day)}
+        )
+    ).json()
+    me = next(x for x in days["items"] if x["staff_id"] == prof["id"])
+    assert me["status"] == "present"
+    assert datetime.fromisoformat(me["first_in"]).astimezone(IST).strftime("%H:%M") == "08:55"
+    assert datetime.fromisoformat(me["last_out"]).astimezone(IST).strftime("%H:%M") == "16:05"
+
+
+async def test_staff_leave_and_hr_corrections(client: AsyncClient) -> None:
+    setup, owner, _, _, _, _, _ = await att_school(client, pupils=1)
+    acct, prof = await _teacher_profile(client, owner, setup)
+    me = bearer(await token_for(setup.org_id, acct))
+    hr = await staff(setup, "hr")
+    day = last_weekday()
+    ask = await client.post(
+        "/api/v1/me/attendance/staff-leave",
+        headers=me,
+        json={"from_date": str(day), "to_date": str(day), "kind": "sick", "reason": "Fever"},
+    )
+    assert ask.status_code == 201, ask.text
+    assert (
+        await client.post(
+            f"{T}/staff/leave/{ask.json()['id']}/decide",
+            headers={**me, "X-School-Id": str(setup.jaipur)},
+            json={"approve": True},
+        )
+    ).status_code == 403
+    ok = await client.post(
+        f"{T}/staff/leave/{ask.json()['id']}/decide", headers=hr, json={"approve": True}
+    )
+    assert ok.json()["status"] == "approved"
+    days = (
+        await client.get(
+            f"{T}/staff/day", headers=hr, params={"school_id": str(setup.jaipur), "on": str(day)}
+        )
+    ).json()
+    assert next(x for x in days["items"] if x["staff_id"] == prof["id"])["status"] == "leave"
+    fix = await client.put(
+        f"{T}/staff/day",
+        headers=hr,
+        json={"staff_id": prof["id"], "date": str(day), "status": "on_duty", "note": "Exam duty"},
+    )
+    assert fix.json()["status"] == "on_duty"
+    teacher = await staff(setup, "class_teacher")
+    assert (
+        await client.get(f"{T}/staff/day", headers=teacher, params={"school_id": str(setup.jaipur)})
+    ).status_code == 403
