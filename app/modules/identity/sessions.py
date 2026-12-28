@@ -61,7 +61,16 @@ async def is_revoked(session_id: uuid.UUID) -> bool:
     return bool(await get_redis().exists(_revoked_key(session_id)))
 
 
-def _access(account: UserAccount, sess: AuthSession) -> str:
+async def _mfa_setup_only(session: AsyncSession, account: UserAccount) -> bool:
+    if not account.mfa_required:
+        return False
+    from app.modules.identity.totp import totp_credential
+
+    cred = await totp_credential(session, account.id)
+    return cred is None or not cred.confirmed
+
+
+async def _access(session: AsyncSession, account: UserAccount, sess: AuthSession) -> str:
     return issue_access_token(
         account_id=account.id,
         org_id=account.org_id,
@@ -70,6 +79,7 @@ def _access(account: UserAccount, sess: AuthSession) -> str:
         perm_version=account.perm_version,
         impersonated_by=sess.impersonated_by,
         expires_at=sess.absolute_expires_at,
+        mfa_setup_only=await _mfa_setup_only(session, account),
     )
 
 
@@ -113,7 +123,7 @@ async def start_session(
     await emit(
         session, "identity.session.started", {"session_id": str(sess.id)}, org_id=account.org_id
     )
-    access = _access(account, sess)
+    access = await _access(session, account, sess)
     expires_in = int(min(timedelta(minutes=15), absolute).total_seconds())
     return IssuedTokens(access, None if impersonated_by else refresh, sess.id, expires_in)
 
@@ -159,7 +169,7 @@ async def rotate(session: AsyncSession, refresh_token: str, client: ClientInfo) 
     sess.last_ip = client.ip or sess.last_ip
     sess.idle_expires_at = min(now + idle, sess.absolute_expires_at)
     await session.flush()
-    return IssuedTokens(_access(account, sess), new_token, sess.id, 15 * 60)
+    return IssuedTokens(await _access(session, account, sess), new_token, sess.id, 15 * 60)
 
 
 async def _revoke_family_committed(

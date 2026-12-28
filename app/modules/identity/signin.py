@@ -11,6 +11,7 @@ from app.core.db.tenant import apply_tenant
 from app.core.events.outbox import emit
 from app.core.http.errors import NotAuthenticated, ValidationFailed
 from app.modules.identity.lookup import find_login
+from app.modules.identity.mfa import use_recovery_code
 from app.modules.identity.models import Credential, LoginIdentity, UserAccount
 from app.modules.identity.normalise import normalise_identifier, normalise_phone
 from app.modules.identity.otp import create_challenge, create_ticket, use_ticket, verify_challenge
@@ -120,8 +121,8 @@ async def password_sign_in(
     for a in passed:
         await apply_tenant(session, a.org_id)
         totp = await totp_credential(session, a.id)
-        if a.mfa_required or (totp is not None and totp.confirmed):
-            needs_mfa = True
+        if totp is not None and totp.confirmed:
+            needs_mfa = True  # required-but-not-set-up accounts get a setup-only session
     await apply_tenant(session, None)
     if needs_mfa:
         ticket = await create_ticket(session, "mfa", {"pairs": _pack(pairs)})
@@ -139,7 +140,14 @@ async def mfa_sign_in(
         await ratelimit.check(f"rl:mfa_fail:{account_id}", 5, WINDOW_15M)
         await apply_tenant(session, org_id)
         cred = await totp_credential(session, account_id)
-        if cred is not None and cred.confirmed and await verify_totp(session, cred, code):
+        if (
+            cred is not None
+            and cred.confirmed
+            and (
+                await verify_totp(session, cred, code)
+                or await use_recovery_code(session, account_id, code)
+            )
+        ):
             ok.append((org_id, account_id))
         else:
             await ratelimit.record(f"rl:mfa_fail:{account_id}", WINDOW_15M)
