@@ -1,16 +1,21 @@
 """/api/v1/academic: years, terms, calendar, classes, sections, subjects and teachers."""
 
 import uuid
+from datetime import date
 
 from fastapi import APIRouter
 from sqlalchemy import select
 
 from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound
-from app.modules.academic import years
+from app.modules.academic import calendar, years
 from app.modules.academic.models import AcademicTerm, AcademicYear
 from app.modules.academic.schemas import (
+    EntryIn,
+    EntryOut,
+    EntryPatch,
     GradeLevelOut,
+    ImportIn,
     TermIn,
     TermOut,
     TermPatch,
@@ -19,7 +24,7 @@ from app.modules.academic.schemas import (
     YearPatch,
 )
 from app.modules.academic.scope import check_school
-from app.modules.access.actor import CurrentActor, not_during_support, require, self_only
+from app.modules.access.actor import Actor, CurrentActor, not_during_support, require, self_only
 from app.modules.identity.schemas import OkOut
 from app.modules.platform.models import GradeLevel
 
@@ -171,3 +176,125 @@ async def delete_term(
     year = await _year(db, actor, year_id, "academic.year.manage")
     await years.delete_term(db, year, await _term(db, year, term_id))
     return OkOut()
+
+
+# Calendar -----------------------------------------------------------------------------
+
+
+def _calendar_read(actor: Actor, school_id: uuid.UUID) -> None:
+    """Calendar holidays are readable by guardians and students (own scope) for now; B3
+    narrows that to the schools of their own children."""
+    scope = actor.scope_for("academic.calendar.read")
+    if not (scope.covers_school(school_id) or scope.own):
+        raise NotFound(code="record.not_found")
+
+
+@router.get(
+    "/calendar/entries",
+    response_model=list[EntryOut],
+    dependencies=[require("academic.calendar.read")],
+)
+async def list_entries(
+    year_id: uuid.UUID, actor: CurrentActor, db: TenantDB, kind: str | None = None
+) -> list[EntryOut]:
+    year = await years.get_year(db, year_id)
+    _calendar_read(actor, year.school_id)
+    rows = await calendar.entries_between(db, year.id, year.start_date, year.end_date)
+    return [EntryOut.model_validate(e) for e in rows if kind is None or e.kind == kind]
+
+
+def _entry_values(body: EntryIn) -> dict[str, object]:
+    values = body.model_dump(exclude={"year_id"})
+    values["end_date"] = body.end_date or body.start_date
+    values["class_ids"] = [str(c) for c in body.class_ids]
+    values["section_ids"] = [str(s) for s in body.section_ids]
+    return values
+
+
+@router.post(
+    "/calendar/entries",
+    response_model=EntryOut,
+    status_code=201,
+    dependencies=[require("academic.calendar.manage")],
+)
+async def add_entry(body: EntryIn, actor: CurrentActor, db: TenantDB) -> EntryOut:
+    not_during_support(actor)
+    year = await _year(db, actor, body.year_id, "academic.calendar.manage")
+    entry = await calendar.add_entry(db, year, _entry_values(body), actor.account_id)
+    return EntryOut.model_validate(entry)
+
+
+@router.patch(
+    "/calendar/entries/{entry_id}",
+    response_model=EntryOut,
+    dependencies=[require("academic.calendar.manage")],
+)
+async def patch_entry(
+    entry_id: uuid.UUID, body: EntryPatch, actor: CurrentActor, db: TenantDB
+) -> EntryOut:
+    not_during_support(actor)
+    entry = await calendar.get_entry(db, entry_id)
+    year = await _year(db, actor, entry.year_id, "academic.calendar.manage")
+    changes = body.model_dump(exclude_unset=True)
+    for k in ("class_ids", "section_ids"):
+        if k in changes:
+            changes[k] = [str(x) for x in changes[k] or []]
+    return EntryOut.model_validate(await calendar.change_entry(db, year, entry, changes))
+
+
+@router.delete(
+    "/calendar/entries/{entry_id}",
+    response_model=OkOut,
+    dependencies=[require("academic.calendar.manage")],
+)
+async def delete_entry(entry_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> OkOut:
+    not_during_support(actor)
+    entry = await calendar.get_entry(db, entry_id)
+    year = await _year(db, actor, entry.year_id, "academic.calendar.manage")
+    await calendar.delete_entry(db, year, entry)
+    return OkOut()
+
+
+@router.get("/calendar/suggestions", dependencies=[require("academic.calendar.manage")])
+async def entry_suggestions(
+    year_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, list[dict[str, object]]]:
+    year = await _year(db, actor, year_id, "academic.calendar.manage")
+    return {"items": await calendar.suggestions(db, year)}
+
+
+@router.post("/calendar/import", dependencies=[require("academic.calendar.manage")])
+async def import_entries(body: ImportIn, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
+    """All rows or none: with errors nothing is saved, and every bad line is listed."""
+    not_during_support(actor)
+    year = await _year(db, actor, body.year_id, "academic.calendar.manage")
+    good, errors = calendar.parse_import(body.csv, year)
+    saved = 0
+    if not errors and not body.dry_run:
+        for values in good:
+            await calendar.add_entry(db, year, values, actor.account_id)
+            saved += 1
+    return {
+        "rows": len(good) + len(errors),
+        "valid": len(good),
+        "errors": errors,
+        "saved": saved,
+        "dry_run": body.dry_run,
+    }
+
+
+@router.get("/calendar/days", dependencies=[require("academic.calendar.read")])
+async def calendar_days(
+    year_id: uuid.UUID,
+    actor: CurrentActor,
+    db: TenantDB,
+    start: date | None = None,
+    end: date | None = None,
+    class_id: uuid.UUID | None = None,
+    section_id: uuid.UUID | None = None,
+) -> dict[str, object]:
+    year = await years.get_year(db, year_id)
+    _calendar_read(actor, year.school_id)
+    target = await calendar.target_for(db, class_id, section_id)
+    items = await calendar.days(db, year, start or year.start_date, end or year.end_date, target)
+    return {"items": items, "working_days": sum(1 for d in items if d["working"])}

@@ -76,3 +76,60 @@ class GradeLevelOut(BaseModel):
     position: int
     stage: str
     default_name: str
+
+
+CalendarKind = Literal["holiday", "vacation", "working_day", "exam_window", "event"]
+
+
+class EntryIn(BaseModel):
+    year_id: uuid.UUID
+    kind: CalendarKind
+    title: dict[str, str]
+    start_date: date
+    end_date: date | None = None
+    class_ids: list[uuid.UUID] = []
+    section_ids: list[uuid.UUID] = []
+    repeats_yearly: bool = False
+    note: str | None = Field(default=None, max_length=300)
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, v: dict[str, str]) -> dict[str, str]:
+        return translatable(v)
+
+
+class EntryPatch(BaseModel):
+    kind: CalendarKind | None = None
+    title: dict[str, str] | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    class_ids: list[uuid.UUID] | None = None
+    section_ids: list[uuid.UUID] | None = None
+    repeats_yearly: bool | None = None
+    note: str | None = Field(default=None, max_length=300)
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        return None if v is None else translatable(v)
+
+
+class EntryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    year_id: uuid.UUID
+    kind: str
+    title: dict[str, str]
+    start_date: date
+    end_date: date
+    class_ids: list[uuid.UUID]
+    section_ids: list[uuid.UUID]
+    repeats_yearly: bool
+    note: str | None
+
+
+class ImportIn(BaseModel):
+    year_id: uuid.UUID
+    csv: str = Field(max_length=200_000)
+    dry_run: bool = True

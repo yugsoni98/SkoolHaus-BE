@@ -34,4 +34,17 @@ class AcademicTerm(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     end_date: Mapped[date]
 
 
-_ = (Any, text)  # kept for the models added in later steps
+class CalendarEntry(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "calendar_entry"
+
+    year_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("academic_year.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16))
+    title: Mapped[dict[str, str]]
+    start_date: Mapped[date]
+    end_date: Mapped[date]
+    class_ids: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
+    section_ids: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
+    repeats_yearly: Mapped[bool] = mapped_column(default=False)
+    note: Mapped[str | None] = mapped_column(String(300), default=None)
