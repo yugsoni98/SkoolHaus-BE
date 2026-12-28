@@ -305,3 +305,63 @@ def payment_out(p: Payment) -> dict[str, Any]:
         "refunded": p.refunded,
         "payer_name": p.payer_name,
     }
+
+
+async def apply_credit(db: AsyncSession, student_id: uuid.UUID) -> int:
+    """Use money paid ahead on new dues. The ledger already holds it against the student's
+    receivable, so this only links the payment to the invoice."""
+    pays = (
+        (
+            await db.execute(
+                select(Payment)
+                .where(
+                    Payment.student_id == student_id,
+                    Payment.status == "cleared",
+                    Payment.unallocated > 0,
+                )
+                .order_by(Payment.received_on, Payment.created_at)
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not pays:
+        return 0
+    invs = (
+        (
+            await db.execute(
+                select(Invoice)
+                .where(Invoice.student_id == student_id, Invoice.status.in_(("open", "part_paid")))
+                .order_by(Invoice.due_on, Invoice.created_at)
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    used = 0
+    for pay in pays:
+        for inv in invs:
+            if pay.unallocated == 0:
+                break
+            take = min(pay.unallocated, inv.due)
+            if take <= 0:
+                continue
+            inv.paid += take
+            inv.status = status_of(inv)
+            pay.unallocated -= take
+            used += take
+            db.add(
+                PaymentAllocation(
+                    id=uuid7(),
+                    org_id=pay.org_id,
+                    school_id=pay.school_id,
+                    payment_id=pay.id,
+                    invoice_id=inv.id,
+                    student_id=student_id,
+                    amount=take,
+                )
+            )
+    await db.flush()
+    return used

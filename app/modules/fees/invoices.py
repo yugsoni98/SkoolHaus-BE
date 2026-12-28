@@ -65,6 +65,7 @@ async def generate(
         ).scalars()
     )
     made, skipped, total = 0, 0, 0
+    invoiced: set[uuid.UUID] = set()
     for st in structures:
         insts = list(
             (
@@ -161,6 +162,7 @@ async def generate(
                 )
                 inv.status = status_of(inv)
                 db.add(inv)
+                invoiced.add(e.student_id)
                 await db.flush()
                 legs = [Leg(ledger.RECEIVABLE, debit=gross - off, student_id=e.student_id)]
                 for h, g, o, taken in rows:
@@ -191,6 +193,10 @@ async def generate(
                     actor_id,
                 )
     if not dry_run and made:
+        from app.modules.fees.payments import apply_credit
+
+        for sid in invoiced:
+            await apply_credit(db, sid)
         await audit(
             db,
             "fees.invoices.generated",

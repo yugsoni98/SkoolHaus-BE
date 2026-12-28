@@ -2,13 +2,14 @@
 
 import uuid
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.core.http.deps import TenantDB
-from app.core.http.errors import NotFound
+from app.core.http.errors import NotFound, ValidationFailed
 from app.modules.academic.models import AcademicYear
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.fees import concessions, invoices, ledger, payments, structures
@@ -305,3 +306,104 @@ async def run_late_fees(
     not_during_support(actor)
     _school(actor, I_G, school_id)
     return {"invoices_changed": await invoices.apply_late_fees(db, school_id, on or date.today())}
+
+
+# Payments -----------------------------------------------------------------------------
+
+
+class PaymentIn(BaseModel):
+    student_id: uuid.UUID
+    amount: int = Field(gt=0, le=10**11)
+    method: Literal["cash", "cheque", "upi", "card"]
+    reference: str | None = Field(default=None, max_length=80)
+    payer_name: str | None = Field(default=None, max_length=150)
+    received_on: date | None = None
+    whole_family: bool = False
+
+
+class ChequeIn(BaseModel):
+    whole_family: bool = False
+
+
+async def _payment(db: TenantDB, actor: Actor, payment_id: uuid.UUID, code: str) -> Payment:
+    pay = await payments.get(db, payment_id)
+    await visibility.get_visible(db, actor, code, pay.student_id)
+    return pay
+
+
+@router.post("/payments", status_code=201, dependencies=[require(P_C)])
+async def collect_payment(
+    body: PaymentIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Money taken at the counter. Cash, UPI and card count at once; a cheque waits to clear."""
+    not_during_support(actor)
+    student = await visibility.get_visible(db, actor, P_C, body.student_id)
+    if body.received_on and body.received_on > date.today():
+        raise ValidationFailed("A payment can't be dated in the future", code="fees.future_date")
+    s = await fees_settings(request, db, actor, student.school_id)
+    pay = await payments.collect(
+        db,
+        student,
+        body.amount,
+        body.method,
+        body.reference,
+        body.payer_name,
+        body.received_on,
+        body.whole_family,
+        s,
+        actor.account_id,
+    )
+    return payments.payment_out(pay)
+
+
+@router.get("/payments", dependencies=[require(I_R)])
+async def list_payments(
+    school_id: uuid.UUID,
+    actor: CurrentActor,
+    db: TenantDB,
+    on: date | None = None,
+    status: str | None = None,
+) -> dict[str, object]:
+    _school(actor, I_R, school_id)
+    stmt = select(Payment).where(Payment.school_id == school_id)
+    if on:
+        stmt = stmt.where(Payment.received_on == on)
+    if status:
+        stmt = stmt.where(Payment.status == status)
+    rows = await db.execute(stmt.order_by(Payment.received_on, Payment.receipt_number).limit(500))
+    return {"items": [payments.payment_out(p) for p in rows.scalars()]}
+
+
+@router.get("/payments/{payment_id}", dependencies=[require(I_R)])
+async def get_payment(payment_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    return payments.payment_out(await _payment(db, actor, payment_id, I_R))
+
+
+@router.get("/payments/{payment_id}/receipt.pdf", dependencies=[require(I_R)])
+async def receipt(payment_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> Response:
+    pay = await _payment(db, actor, payment_id, I_R)
+    return Response(
+        await payments.receipt_pdf(db, pay),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{pay.receipt_number.replace("/", "-")}.pdf"'
+        },
+    )
+
+
+@router.post("/payments/{payment_id}/clear", dependencies=[require(P_C)])
+async def clear(
+    payment_id: uuid.UUID, body: ChequeIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    pay = await _payment(db, actor, payment_id, P_C)
+    return payments.payment_out(
+        await payments.clear_cheque(db, pay, body.whole_family, actor.account_id)
+    )
+
+
+@router.post("/payments/{payment_id}/bounce", dependencies=[require(P_R)])
+async def bounce(payment_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    not_during_support(actor)
+    pay = await _payment(db, actor, payment_id, P_R)
+    return payments.payment_out(await payments.bounce(db, pay, actor.account_id))
