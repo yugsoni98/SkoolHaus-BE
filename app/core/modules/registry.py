@@ -87,10 +87,14 @@ class ModuleRegistry:
     def is_core(self, key: str) -> bool:
         return self.by_key[key].kind == "core"
 
-    def mount(self, app: FastAPI, prefix: str = "/api/v1") -> None:
+    def load_handlers(self) -> None:
         for m in self.manifests:
             if m.event_handlers:
                 importlib.import_module(m.event_handlers)
+
+    def mount(self, app: FastAPI, prefix: str = "/api/v1") -> None:
+        self.load_handlers()
+        for m in self.manifests:
             if not m.router:
                 continue
             router: APIRouter = _import(m.router)
