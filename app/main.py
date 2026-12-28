@@ -11,6 +11,7 @@ from app.core.config import Settings, get_settings
 from app.core.db.engine import check_database, check_migrations_at_head
 from app.core.http import health
 from app.core.http.errors import install_error_handlers
+from app.core.http.etag import ETagMiddleware
 from app.core.http.middleware import RequestContextMiddleware
 from app.core.logging import configure_logging, get_logger
 from app.core.modules.registry import ModuleRegistry, discover
@@ -54,6 +55,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         docs_url=None if settings.app_env == "production" else "/docs",
         redoc_url=None,
     )
+    app.add_middleware(ETagMiddleware)
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(
         CORSMiddleware,
@@ -66,8 +68,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Idempotency-Key",
             "X-Request-Id",
             "X-School-Id",
+            "If-None-Match",
         ],
-        expose_headers=["X-Request-Id"],
+        expose_headers=["X-Request-Id", "ETag"],
     )
     app.add_middleware(RequestContextMiddleware, hsts=settings.is_deployed)
     install_error_handlers(app)

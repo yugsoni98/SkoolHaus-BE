@@ -43,6 +43,7 @@ class Settings(BaseSettings):
         "fees",
         "attendance",
         "comms",
+        "home",
     ]
     celery_eager: bool = False
     # Identity (B1)
