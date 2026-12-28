@@ -1,0 +1,85 @@
+"""Students, enrolments, guardians, staff, documents, consents and transfer certificates."""
+
+import uuid
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import ForeignKey, Numeric, String, Text, UniqueConstraint, text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.db.base import ActorMixin, Base, IdMixin, SchoolScoped, TimestampMixin
+
+
+class Student(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    """One child in one school, for life. Codes follow the UDISE+ student form."""
+
+    __tablename__ = "student"
+    __table_args__ = (UniqueConstraint("school_id", "admission_number"),)
+
+    person_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("person.id"), index=True)
+    admission_number: Mapped[str] = mapped_column(String(40))
+    admission_date: Mapped[date]
+    # enrolled, left, passed_out
+    status: Mapped[str] = mapped_column(String(12), default="enrolled")
+    pen: Mapped[str | None] = mapped_column(String(20), default=None)
+    apaar_id: Mapped[str | None] = mapped_column(String(12), default=None)
+    aadhaar_enc: Mapped[str | None] = mapped_column(Text, default=None)
+    aadhaar_last4: Mapped[str | None] = mapped_column(String(4), default=None)
+    name_as_aadhaar: Mapped[str | None] = mapped_column(String(150), default=None)
+    mother_tongue: Mapped[str | None] = mapped_column(String(10), default=None)
+    social_category: Mapped[str | None] = mapped_column(String(8), default=None)
+    minority: Mapped[str | None] = mapped_column(String(12), default=None)
+    bpl: Mapped[bool | None] = mapped_column(default=None)
+    aay: Mapped[bool | None] = mapped_column(default=None)
+    ews: Mapped[bool | None] = mapped_column(default=None)
+    cwsn: Mapped[bool] = mapped_column(default=False)
+    impairment_code: Mapped[int | None] = mapped_column(default=None)
+    disability_percent: Mapped[int | None] = mapped_column(default=None)
+    disability_certificate: Mapped[bool | None] = mapped_column(default=None)
+    blood_group: Mapped[str | None] = mapped_column(String(4), default=None)
+    indian_national: Mapped[bool] = mapped_column(default=True)
+    out_of_school: Mapped[bool] = mapped_column(default=False)
+    photo_file_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    search_text: Mapped[str] = mapped_column(Text, default="")
+    custom: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+    left_on: Mapped[date | None] = mapped_column(default=None)
+    leaving_reason: Mapped[str | None] = mapped_column(String(200), default=None)
+
+
+class Enrolment(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "enrolment"
+    __table_args__ = (UniqueConstraint("student_id", "year_id"),)
+
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("student.id", ondelete="CASCADE"), index=True
+    )
+    year_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("academic_year.id"), index=True)
+    class_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("school_class.id"), index=True)
+    section_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("section.id"), index=True)
+    roll_number: Mapped[int | None] = mapped_column(default=None)
+    house_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("house.id"), default=None)
+    stream_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("stream.id"), default=None)
+    medium: Mapped[str | None] = mapped_column(String(8), default=None)
+    rte: Mapped[bool] = mapped_column(default=False)
+    previous_status: Mapped[str | None] = mapped_column(String(16), default=None)
+    joined_on: Mapped[date]
+    left_on: Mapped[date | None] = mapped_column(default=None)
+    status: Mapped[str] = mapped_column(String(12), default="active")
+    result: Mapped[str | None] = mapped_column(String(16), default=None)
+    marks_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), default=None)
+    days_attended: Mapped[int | None] = mapped_column(default=None)
+    board_reference: Mapped[str | None] = mapped_column(String(100), default=None)
+    section_history: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
+
+
+class ElectiveChoice(IdMixin, TimestampMixin, SchoolScoped, Base):
+    __tablename__ = "elective_choice"
+    __table_args__ = (UniqueConstraint("enrolment_id", "class_subject_id"),)
+
+    enrolment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("enrolment.id", ondelete="CASCADE"), index=True
+    )
+    class_subject_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("class_subject.id", ondelete="CASCADE")
+    )

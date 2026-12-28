@@ -95,6 +95,28 @@ _B2_ALL = (
     "academic.assignment.read",
     "academic.assignment.manage",
 )
+_B3_ALL = (
+    "people.student.read",
+    "people.student.manage",
+    "people.student.read_health",
+    "people.student.read_identity",
+    "people.student.read_social",
+    "people.student.promote",
+    "people.guardian.read",
+    "people.guardian.manage",
+    "people.staff.read",
+    "people.staff.manage",
+    "people.staff.read_checks",
+    "people.document.read",
+    "people.document.verify",
+    "people.tc.issue",
+    "people.import",
+    "people.export",
+    "admissions.application.read",
+    "admissions.application.manage",
+    "admissions.decide",
+)
+
 ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
     2: {
         "org_owner": _B2_ALL,
@@ -115,6 +137,32 @@ ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
         "front_desk": ("academic.year.read", "academic.calendar.read", "academic.structure.read"),
         "guardian": ("academic.calendar.read",),
         "student": ("academic.calendar.read",),
+    },
+    3: {
+        "org_owner": _B3_ALL,
+        "school_admin": _B3_ALL,
+        "principal": tuple(c for c in _B3_ALL if c != "people.student.read_identity"),
+        "accountant": (
+            "people.student.read",
+            "people.guardian.read",
+            "people.student.read_social",
+            "people.tc.issue",
+        ),
+        "class_teacher": (
+            "people.student.read",
+            "people.student.read_health",
+            "people.guardian.read",
+        ),
+        "subject_teacher": ("people.student.read",),
+        "front_desk": (
+            "people.student.read",
+            "people.guardian.read",
+            "people.document.read",
+            "admissions.application.read",
+            "admissions.application.manage",
+        ),
+        "guardian": ("people.student.read", "people.guardian.read"),
+        "student": ("people.student.read",),
     },
 }
 CURRENT_VERSION = max(ADDITIONS, default=1)

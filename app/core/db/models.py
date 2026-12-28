@@ -10,6 +10,7 @@ def load_all_models() -> type[Base]:
     import app.modules.academic.models
     import app.modules.access.models
     import app.modules.identity.models
+    import app.modules.people.models
     import app.modules.platform.models
     import app.modules.platform_ops.models  # noqa: F401
 
