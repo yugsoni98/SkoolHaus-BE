@@ -131,6 +131,19 @@ _B3_ALL = (
     "admissions.decide",
 )
 
+_B4_ALL = (
+    "fees.structure.read",
+    "fees.structure.manage",
+    "fees.structure.approve",
+    "fees.invoice.read",
+    "fees.invoice.generate",
+    "fees.payment.collect",
+    "fees.payment.refund",
+    "fees.concession.request",
+    "fees.concession.approve",
+    "fees.report.read",
+)
+
 ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
     2: {
         "org_owner": _B2_ALL,
@@ -192,6 +205,15 @@ ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
             "admissions.decide",
         ),
         "hr": ("people.staff.read", "people.staff.manage", "people.staff.read_checks"),
+    },
+    4: {
+        "org_owner": _B4_ALL,
+        "school_admin": _B4_ALL,
+        "principal": _B4_ALL,
+        "accountant": tuple(c for c in _B4_ALL if c != "fees.structure.approve"),
+        "front_desk": ("fees.invoice.read", "fees.payment.collect"),
+        "class_teacher": ("fees.invoice.read",),
+        "guardian": ("fees.invoice.read",),
     },
 }
 CURRENT_VERSION = max(ADDITIONS, default=1)

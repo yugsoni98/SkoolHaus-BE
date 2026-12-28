@@ -1,0 +1,307 @@
+"""/api/v1/fees: heads, structures, concessions, invoices, payments and reports."""
+
+import uuid
+from datetime import date, timedelta
+from typing import Any
+
+from fastapi import APIRouter, Request
+from sqlalchemy import select
+
+from app.core.http.deps import TenantDB
+from app.core.http.errors import NotFound
+from app.modules.academic.models import AcademicYear
+from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
+from app.modules.fees import concessions, invoices, ledger, payments, structures
+from app.modules.fees.models import (
+    Concession,
+    FeeHead,
+    FeeStructure,
+    Invoice,
+    InvoiceLine,
+    Payment,
+    StudentConcession,
+)
+from app.modules.fees.schemas import (
+    ApproveIn,
+    ConcessionIn,
+    DecideIn,
+    HeadIn,
+    HeadPatch,
+    StructureIn,
+    StudentConcessionIn,
+)
+from app.modules.fees.settings import FeesSettings
+from app.modules.people import visibility
+from app.modules.people.models import Student
+from app.modules.platform import settings_store
+
+router = APIRouter()
+
+S_R, S_W, S_A = "fees.structure.read", "fees.structure.manage", "fees.structure.approve"
+I_R, I_G = "fees.invoice.read", "fees.invoice.generate"
+P_C, P_R = "fees.payment.collect", "fees.payment.refund"
+C_Q, C_A = "fees.concession.request", "fees.concession.approve"
+
+
+async def fees_settings(
+    request: Request, db: TenantDB, actor: Actor, school_id: uuid.UUID
+) -> FeesSettings:
+    s: FeesSettings = await settings_store.read(
+        db, request.app.state.registry, actor.org_id, school_id, "fees"
+    )
+    return s
+
+
+def _school(actor: Actor, code: str, school_id: uuid.UUID) -> None:
+    if not actor.scope_for(code).covers_school(school_id):
+        raise NotFound(code="record.not_found")
+
+
+async def _structure(db: TenantDB, actor: Actor, sid: uuid.UUID, code: str) -> FeeStructure:
+    row = await structures.get(db, sid)
+    _school(actor, code, row.school_id)
+    return row
+
+
+# Heads and structures -----------------------------------------------------------------
+
+
+@router.get("/heads", dependencies=[require(S_R)])
+async def list_heads(school_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
+    _school(actor, S_R, school_id)
+    rows = (
+        await db.execute(
+            select(FeeHead).where(FeeHead.school_id == school_id).order_by(FeeHead.code)
+        )
+    ).scalars()
+    return {"items": [structures.head_out(h) for h in rows]}
+
+
+@router.post("/heads", status_code=201, dependencies=[require(S_W)])
+async def add_head(body: HeadIn, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    not_during_support(actor)
+    _school(actor, S_W, body.school_id)
+    return structures.head_out(await structures.add_head(db, actor.org_id, body, actor.account_id))
+
+
+@router.patch("/heads/{head_id}", dependencies=[require(S_W)])
+async def change_head(
+    head_id: uuid.UUID, body: HeadPatch, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    h = await db.get(FeeHead, head_id)
+    if h is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, S_W, h.school_id)
+    if body.name is not None:
+        h.name = body.name
+    if body.active is not None:
+        h.active = body.active
+    await db.flush()
+    return structures.head_out(h)
+
+
+@router.get("/structures", dependencies=[require(S_R)])
+async def list_structures(
+    year_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    year = await db.get(AcademicYear, year_id)
+    if year is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, S_R, year.school_id)
+    rows = (
+        await db.execute(
+            select(FeeStructure).where(FeeStructure.year_id == year_id).order_by(FeeStructure.name)
+        )
+    ).scalars()
+    return {"items": [await structures.parts(db, r) for r in rows]}
+
+
+@router.post("/structures", status_code=201, dependencies=[require(S_W)])
+async def add_structure(body: StructureIn, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    not_during_support(actor)
+    year = await db.get(AcademicYear, body.year_id)
+    if year is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, S_W, year.school_id)
+    return await structures.parts(db, await structures.create(db, body, actor.account_id))
+
+
+@router.put("/structures/{structure_id}", dependencies=[require(S_W)])
+async def replace_structure(
+    structure_id: uuid.UUID, body: StructureIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    row = await _structure(db, actor, structure_id, S_W)
+    return await structures.parts(db, await structures.replace(db, row, body))
+
+
+@router.post("/structures/{structure_id}/approve", dependencies=[require(S_A)])
+async def approve_structure(
+    structure_id: uuid.UUID, body: ApproveIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    row = await _structure(db, actor, structure_id, S_A)
+    row = await structures.approve(
+        db, row, body.approval_reference, body.approved_on, actor.account_id
+    )
+    return await structures.parts(db, row)
+
+
+# Concessions --------------------------------------------------------------------------
+
+
+@router.get("/concessions", dependencies=[require(S_R)])
+async def list_concessions(
+    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    _school(actor, S_R, school_id)
+    rows = (
+        await db.execute(
+            select(Concession).where(Concession.school_id == school_id).order_by(Concession.code)
+        )
+    ).scalars()
+    return {
+        "items": [
+            {
+                "id": str(c.id),
+                "code": c.code,
+                "name": c.name,
+                "kind": c.kind,
+                "value": c.value,
+                "head_kinds": c.head_kinds,
+                "needs_approval": c.needs_approval,
+            }
+            for c in rows
+        ]
+    }
+
+
+@router.post("/concessions", status_code=201, dependencies=[require(S_W)])
+async def add_concession(body: ConcessionIn, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    not_during_support(actor)
+    _school(actor, S_W, body.school_id)
+    c = await concessions.add(db, actor.org_id, body, actor.account_id)
+    return {"id": str(c.id), "code": c.code}
+
+
+@router.post("/student-concessions", status_code=201, dependencies=[require(C_Q)])
+async def ask_concession(
+    body: StudentConcessionIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    student = await db.get(Student, body.student_id)
+    if student is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, C_Q, student.school_id)
+    return concessions.out(await concessions.request(db, body, actor.account_id))
+
+
+@router.get("/student-concessions", dependencies=[require(I_R)])
+async def list_student_concessions(
+    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB, status: str | None = None
+) -> dict[str, object]:
+    _school(actor, I_R, school_id)
+    stmt = select(StudentConcession).where(StudentConcession.school_id == school_id)
+    if status:
+        stmt = stmt.where(StudentConcession.status == status)
+    return {"items": [concessions.out(r) for r in (await db.execute(stmt)).scalars()]}
+
+
+@router.post("/student-concessions/{row_id}/decide", dependencies=[require(C_A)])
+async def decide_concession(
+    row_id: uuid.UUID, body: DecideIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    row = await db.get(StudentConcession, row_id)
+    if row is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, C_A, row.school_id)
+    s = await fees_settings(request, db, actor, row.school_id)
+    return concessions.out(
+        await concessions.decide(
+            db, row, body.approve, body.note, actor.account_id, s.concession_needs_two_people
+        )
+    )
+
+
+# Invoices -----------------------------------------------------------------------------
+
+
+@router.post("/invoices/generate", dependencies=[require(I_G)])
+async def generate(
+    year_id: uuid.UUID,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    up_to: date | None = None,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    not_during_support(actor)
+    year = await db.get(AcademicYear, year_id)
+    if year is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, I_G, year.school_id)
+    s = await fees_settings(request, db, actor, year.school_id)
+    return await invoices.generate(
+        db, year, up_to or date.today() + timedelta(days=30), dry_run, s, actor.account_id
+    )
+
+
+@router.get("/invoices", dependencies=[require(I_R)])
+async def list_invoices(
+    school_id: uuid.UUID,
+    actor: CurrentActor,
+    db: TenantDB,
+    status: str | None = None,
+    overdue: bool = False,
+) -> dict[str, object]:
+    _school(actor, I_R, school_id)
+    stmt = select(Invoice).where(Invoice.school_id == school_id)
+    if status:
+        stmt = stmt.where(Invoice.status == status)
+    if overdue:
+        stmt = stmt.where(Invoice.status.in_(("open", "part_paid")), Invoice.due_on < date.today())
+    rows = (await db.execute(stmt.order_by(Invoice.due_on, Invoice.number).limit(500))).scalars()
+    return {"items": [invoices.invoice_out(i) for i in rows]}
+
+
+@router.get("/students/{student_id}/account", dependencies=[require(I_R)])
+async def student_account(
+    student_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    student = await visibility.get_visible(db, actor, I_R, student_id)
+    invs = (
+        (
+            await db.execute(
+                select(Invoice).where(Invoice.student_id == student.id).order_by(Invoice.due_on)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    lines = {i.id: [] for i in invs}  # type: dict[uuid.UUID, list[InvoiceLine]]
+    for ln in (
+        await db.execute(select(InvoiceLine).where(InvoiceLine.invoice_id.in_(list(lines))))
+    ).scalars():
+        lines[ln.invoice_id].append(ln)
+    pays = (
+        await db.execute(
+            select(Payment).where(Payment.student_id == student.id).order_by(Payment.received_on)
+        )
+    ).scalars()
+    return {
+        "student_id": str(student.id),
+        "balance": await ledger.student_balance(db, student.id),
+        "invoices": [invoices.invoice_out(i, lines[i.id]) for i in invs],
+        "payments": [payments.payment_out(p) for p in pays],
+    }
+
+
+@router.post("/late-fees/run", dependencies=[require(I_G)])
+async def run_late_fees(
+    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB, on: date | None = None
+) -> dict[str, Any]:
+    not_during_support(actor)
+    _school(actor, I_G, school_id)
+    return {"invoices_changed": await invoices.apply_late_fees(db, school_id, on or date.today())}

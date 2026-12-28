@@ -38,18 +38,32 @@ async def test_every_template_against_every_permission_route(
     routes = permission_routes(app)
     assert len(routes) >= 14
     setup = await make_org_setup()
+    from app.core.db.session import unit_of_work
+    from app.modules.platform.service import enable_module
+
+    registry = app.state.registry
+    switchable = [m.key for m in registry.by_key.values() if m.kind == "switchable"]
+    async with unit_of_work() as s:  # switchable modules need a school that has them on
+        for key in switchable:
+            await enable_module(s, registry, setup.org_id, setup.jaipur, key)
     checked = 0
     for t in TEMPLATES:
         scope = "self" if t.key in ("guardian", "student") else "organisation"
         account = setup.owner_id if t.key == "org_owner" else await make_member(setup, t.key, scope)
-        h = bearer(await token_for(setup.org_id, account))
+        token = await token_for(setup.org_id, account)
         held = set(codes_for(t.key))
         for method, path, codes in routes:
+            on_school = any(path.startswith(f"/api/v1/{k}/") for k in switchable)
+            h = bearer(token, setup.jaipur if on_school else None)
             url = re.sub(r"\{[^}]+\}", str(uuid.uuid4()), path)
             kwargs = {"json": {}} if method in ("POST", "PATCH") else {}
             r = await client.request(method, url, headers=h, **kwargs)
             allowed = set(codes) <= held
-            denied = r.status_code == 403 and r.json()["error"]["code"] == "access.denied"
+            code = r.json()["error"]["code"] if r.status_code == 403 else None
+            # a guardian or student with no linked school is stopped at the school check first
+            denied = code == "access.denied" or (
+                code == "access.school_denied" and scope == "self" and on_school and not allowed
+            )
             assert denied != allowed, f"{t.key} {method} {path} -> {r.status_code} {r.text}"
             checked += 1
     assert checked == len(routes) * len(TEMPLATES)
