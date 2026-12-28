@@ -25,6 +25,7 @@ class NewAccount:
     middle_name: str | None = None
     preferred_language: str = "en"
     mfa_required: bool = False
+    person_id: uuid.UUID | None = None  # an existing person, such as a guardian on record
 
 
 async def create_account(
@@ -44,7 +45,8 @@ async def create_account(
     if ctx is None or ctx.org_id != org_id:
         await apply_tenant(session, org_id)
     with tenant_scope(TenantContext(org_id=org_id, user_id=created_by)):
-        person = Person(
+        existing = await session.get(Person, new.person_id) if new.person_id else None
+        person = existing or Person(
             id=uuid7(),
             org_id=org_id,
             first_name=new.first_name,
@@ -63,8 +65,9 @@ async def create_account(
             perm_version=1,
             created_by=created_by,
         )
-        session.add(person)
-        await session.flush()
+        if existing is None:
+            session.add(person)
+            await session.flush()
         session.add(account)
         await session.flush()
         for kind, identifier in identities:

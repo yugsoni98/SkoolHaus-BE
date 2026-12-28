@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import ForeignKey, Numeric, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.db.base import ActorMixin, Base, IdMixin, SchoolScoped, TimestampMixin
+from app.core.db.base import ActorMixin, Base, IdMixin, OrgScoped, SchoolScoped, TimestampMixin
 
 
 class Student(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
@@ -83,3 +83,39 @@ class ElectiveChoice(IdMixin, TimestampMixin, SchoolScoped, Base):
     class_subject_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("class_subject.id", ondelete="CASCADE")
     )
+
+
+class Guardian(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):
+    """A parent or guardian. Shared across the trust's schools, so siblings link up."""
+
+    __tablename__ = "guardian"
+
+    person_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("person.id"), index=True)
+    account_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("user_account.id"), default=None, unique=True
+    )
+    phones: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
+    email: Mapped[str | None] = mapped_column(String(254), default=None)
+    occupation: Mapped[str | None] = mapped_column(String(100), default=None)
+    education_level: Mapped[str | None] = mapped_column(String(24), default=None)
+    income_band: Mapped[str | None] = mapped_column(String(24), default=None)
+    address: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+
+
+class StudentGuardian(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "student_guardian"
+    __table_args__ = (UniqueConstraint("student_id", "guardian_id"),)
+
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("student.id", ondelete="CASCADE"), index=True
+    )
+    guardian_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("guardian.id", ondelete="CASCADE"), index=True
+    )
+    relation: Mapped[str] = mapped_column(String(16))
+    is_primary: Mapped[bool] = mapped_column(default=False)
+    can_collect: Mapped[bool] = mapped_column(default=True)
+    gets_messages: Mapped[bool] = mapped_column(default=True)
+    gets_fee_messages: Mapped[bool] = mapped_column(default=False)
+    lives_with: Mapped[bool] = mapped_column(default=True)
+    restriction: Mapped[str | None] = mapped_column(String(300), default=None)

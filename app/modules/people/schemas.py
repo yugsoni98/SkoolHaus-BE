@@ -158,3 +158,56 @@ class ElectivesIn(BaseModel):
 
 class RollNumbersIn(BaseModel):
     order: Literal["first_name", "last_name", "admission_number", "gender_name"] | None = None
+
+
+Relation = Literal["mother", "father", "guardian", "grandparent", "sibling", "other"]
+Education = Literal[
+    "primary", "upper_primary", "secondary", "higher_secondary", "above_higher_secondary", "none"
+]
+Income = Literal["below_1l", "1l_3l", "3l_5l", "5l_10l", "above_10l"]
+
+
+class GuardianIn(BaseModel):
+    first_name: str = Field(min_length=1, max_length=100)
+    last_name: str | None = Field(default=None, max_length=100)
+    phones: list[str] = Field(default=[], max_length=3)
+    email: str | None = Field(default=None, max_length=254)
+    occupation: str | None = Field(default=None, max_length=100)
+    education_level: Education | None = None
+    income_band: Income | None = None
+    address: dict[str, Any] | None = None
+    preferred_language: str = Field(default="en", max_length=10)
+
+
+class GuardianPatch(BaseModel):
+    first_name: str | None = Field(default=None, min_length=1, max_length=100)
+    last_name: str | None = Field(default=None, max_length=100)
+    phones: list[str] | None = Field(default=None, max_length=3)
+    email: str | None = Field(default=None, max_length=254)
+    occupation: str | None = Field(default=None, max_length=100)
+    education_level: Education | None = None
+    income_band: Income | None = None
+    address: dict[str, Any] | None = None
+
+
+class LinkIn(BaseModel):
+    guardian_id: uuid.UUID | None = None
+    guardian: GuardianIn | None = None
+    relation: Relation
+    is_primary: bool = False
+    can_collect: bool = True
+    gets_messages: bool = True
+    gets_fee_messages: bool = False
+    lives_with: bool = True
+    restriction: str | None = Field(default=None, min_length=5, max_length=300)
+
+
+class LinkPatch(BaseModel):
+    relation: Relation | None = None
+    is_primary: bool | None = None
+    can_collect: bool | None = None
+    gets_messages: bool | None = None
+    gets_fee_messages: bool | None = None
+    lives_with: bool | None = None
+    restriction: str | None = Field(default=None, max_length=300)
+    clear_restriction: bool = False

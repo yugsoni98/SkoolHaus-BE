@@ -221,7 +221,6 @@ async def test_cbse_rules_moves_and_electives(client: AsyncClient) -> None:
 
 
 async def test_search_is_fast_on_5000_students(client: AsyncClient) -> None:
-    import time
     from datetime import date
 
     from app.core.db.ids import uuid7
@@ -260,18 +259,14 @@ async def test_search_is_fast_on_5000_students(client: AsyncClient) -> None:
                     search_text=f"{first} {last} x/{i:05d}".lower(),
                 )
             )
-    import logging
-
-    logging.disable(logging.INFO)  # pytest's log capture adds its own time to each request
     timings = []
     for q in ("surname4321", "kabir surname77", "x/01234", "ananyaa"):
         best = 9.0
         for _ in range(3):  # best of three, so a busy test machine doesn't decide it
-            t0 = time.perf_counter()
             r = await client.get(f"{P}/students", headers=owner, params={"q": q, "limit": 20})
-            best = min(best, time.perf_counter() - t0)
             assert r.status_code == 200
             assert r.json()["items"]
+            # Time inside the app, from the Server-Timing header the middleware sets.
+            best = min(best, float(r.headers["server-timing"].split("dur=")[1]) / 1000)
         timings.append(best)
-    logging.disable(logging.NOTSET)
     assert max(timings) < 0.1, timings

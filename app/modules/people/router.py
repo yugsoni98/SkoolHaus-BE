@@ -14,13 +14,17 @@ from app.modules.academic.models import AcademicYear, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.audit.writer import audit
 from app.modules.identity.models import Person
-from app.modules.people import students, visibility
-from app.modules.people.models import Enrolment, Student
+from app.modules.people import guardians, students, visibility
+from app.modules.people.models import Enrolment, Guardian, Student, StudentGuardian
 from app.modules.people.schemas import (
     ElectivesIn,
     EnrolmentCreate,
     EnrolmentPatch,
+    GuardianIn,
+    GuardianPatch,
     IdentityIn,
+    LinkIn,
+    LinkPatch,
     RollNumbersIn,
     StudentIn,
     StudentOut,
@@ -284,3 +288,221 @@ async def roll_numbers(
     if order not in students.ORDERS:
         raise ValidationFailed("Unknown order", code="people.roll_order")
     return {"numbered": await students.number_section(db, section, order), "order": order}
+
+
+# Guardians ----------------------------------------------------------------------------
+
+G_R, G_W = "people.guardian.read", "people.guardian.manage"
+
+
+async def _guardian(db: TenantDB, actor: Actor, guardian_id: uuid.UUID, code: str) -> Guardian:
+    row = await db.get(Guardian, guardian_id)
+    if row is None:
+        raise NotFound(code="record.not_found")
+    if row.account_id == actor.account_id and actor.has(code):
+        return row
+    kids = (
+        (
+            await db.execute(
+                select(Student)
+                .join(StudentGuardian, StudentGuardian.student_id == Student.id)
+                .where(StudentGuardian.guardian_id == row.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for kid in kids:
+        if await visibility.reaches(db, actor, code, kid):
+            return row
+    if not kids and code == G_W and actor.has(G_W):
+        return row  # a guardian not linked yet, just added by this school's staff
+    raise NotFound(code="record.not_found")
+
+
+async def _guardian_view(db: TenantDB, actor: Actor, g: Guardian) -> dict[str, Any]:
+    person = await db.get(Person, g.person_id)
+    assert person is not None
+    kids = (
+        (
+            await db.execute(
+                select(Student)
+                .join(StudentGuardian, StudentGuardian.student_id == Student.id)
+                .where(StudentGuardian.guardian_id == g.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    social = any(
+        [await visibility.reaches(db, actor, "people.student.read_social", k) for k in kids]
+    )
+    return guardians.guardian_out(g, person, social)
+
+
+@router.get("/guardians", dependencies=[require(G_R)])
+async def find_guardians(
+    actor: CurrentActor, db: TenantDB, phone: str = Query(min_length=6, max_length=20)
+) -> dict[str, object]:
+    """Exact phone lookup to spot a guardian the trust already has (siblings). Staff who can
+    manage guardians see the match with its children count; others only matches they reach."""
+    items = []
+    for g in await guardians.find_by_phone(db, phone):
+        try:
+            await _guardian(db, actor, g.id, G_R)
+            items.append(await _guardian_view(db, actor, g))
+        except NotFound:
+            if actor.has(G_W):
+                person = await db.get(Person, g.person_id)
+                assert person is not None
+                n = (
+                    await db.execute(
+                        select(StudentGuardian.id).where(StudentGuardian.guardian_id == g.id)
+                    )
+                ).all()
+                items.append(
+                    {
+                        "id": str(g.id),
+                        "first_name": person.first_name,
+                        "last_name": person.last_name,
+                        "children": len(n),
+                        "elsewhere": True,
+                    }
+                )
+    return {"items": items}
+
+
+@router.post("/guardians", status_code=201, dependencies=[require(G_W)])
+async def add_guardian(body: GuardianIn, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    not_during_support(actor)
+    g = await guardians.create(db, actor.org_id, body, actor.account_id)
+    return await _guardian_view(db, actor, g)
+
+
+@router.get("/guardians/{guardian_id}", dependencies=[require(G_R)])
+async def get_guardian(guardian_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    return await _guardian_view(db, actor, await _guardian(db, actor, guardian_id, G_R))
+
+
+@router.patch("/guardians/{guardian_id}", dependencies=[require(G_W)])
+async def change_guardian(
+    guardian_id: uuid.UUID, body: GuardianPatch, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    g = await _guardian(db, actor, guardian_id, G_W)
+    return await _guardian_view(db, actor, await guardians.change(db, g, body, actor.account_id))
+
+
+@router.post("/guardians/{guardian_id}/invite", dependencies=[require(G_W)])
+async def invite_guardian(
+    guardian_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    g = await _guardian(db, actor, guardian_id, G_W)
+    account = await guardians.invite(db, g, actor.account_id)
+    return {"account_id": str(account.id), "status": account.status}
+
+
+async def _student_links(db: TenantDB, actor: Actor, student: Student) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            select(StudentGuardian, Guardian, Person)
+            .join(Guardian, Guardian.id == StudentGuardian.guardian_id)
+            .join(Person, Person.id == Guardian.person_id)
+            .where(StudentGuardian.student_id == student.id)
+            .order_by(StudentGuardian.is_primary.desc(), Person.first_name)
+        )
+    ).all()
+    full = actor.scope_for(G_W).covers_school(student.school_id) and actor.has(G_W)
+    social = await visibility.reaches(db, actor, "people.student.read_social", student)
+    return [
+        {**guardians.guardian_out(g, p, social), **guardians.link_out(sg, full)}
+        for sg, g, p in rows
+    ]
+
+
+@router.get("/students/{student_id}/guardians", dependencies=[require(G_R)])
+async def list_links(student_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
+    student = await visibility.get_visible(db, actor, G_R, student_id)
+    return {"items": await _student_links(db, actor, student)}
+
+
+@router.post("/students/{student_id}/guardians", status_code=201, dependencies=[require(G_W)])
+async def add_link(
+    student_id: uuid.UUID, body: LinkIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    not_during_support(actor)
+    student = await visibility.get_visible(db, actor, G_W, student_id)
+    await visibility.require_school(actor, G_W, student.school_id)
+    if (body.guardian_id is None) == (body.guardian is None):
+        raise ValidationFailed(
+            "Give an existing guardian or a new one", code="people.guardian_shape"
+        )
+    if body.guardian_id:
+        g = await db.get(Guardian, body.guardian_id)
+        if g is None:
+            raise NotFound(code="record.not_found")
+    else:
+        assert body.guardian is not None
+        g = await guardians.create(db, actor.org_id, body.guardian, actor.account_id)
+    await guardians.link(db, student, g, body, actor.account_id)
+    return {"items": await _student_links(db, actor, student)}
+
+
+@router.patch("/students/{student_id}/guardians/{guardian_id}", dependencies=[require(G_W)])
+async def change_link(
+    student_id: uuid.UUID,
+    guardian_id: uuid.UUID,
+    body: LinkPatch,
+    actor: CurrentActor,
+    db: TenantDB,
+) -> dict[str, object]:
+    not_during_support(actor)
+    student = await visibility.get_visible(db, actor, G_W, student_id)
+    await visibility.require_school(actor, G_W, student.school_id)
+    row = await guardians.get_link(db, student.id, guardian_id)
+    await guardians.change_link(db, row, body, actor.account_id)
+    return {"items": await _student_links(db, actor, student)}
+
+
+@router.delete("/students/{student_id}/guardians/{guardian_id}", dependencies=[require(G_W)])
+async def remove_link(
+    student_id: uuid.UUID, guardian_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    not_during_support(actor)
+    student = await visibility.get_visible(db, actor, G_W, student_id)
+    await visibility.require_school(actor, G_W, student.school_id)
+    await guardians.unlink(db, await guardians.get_link(db, student.id, guardian_id))
+    return {"items": await _student_links(db, actor, student)}
+
+
+@router.get("/students/{student_id}/siblings", dependencies=[require(S_R)])
+async def siblings(student_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
+    """Children who share a guardian, across the trust's schools. Siblings the caller can't
+    see show only as a count."""
+    student = await visibility.get_visible(db, actor, S_R, student_id)
+    shared = select(StudentGuardian.guardian_id).where(StudentGuardian.student_id == student.id)
+    rows = (
+        await db.execute(
+            select(Student, Person)
+            .join(Person, Person.id == Student.person_id)
+            .join(StudentGuardian, StudentGuardian.student_id == Student.id)
+            .where(StudentGuardian.guardian_id.in_(shared), Student.id != student.id)
+            .distinct()
+        )
+    ).all()
+    items, hidden = [], 0
+    for s, p in rows:
+        if await visibility.reaches(db, actor, S_R, s):
+            items.append(
+                {
+                    "id": str(s.id),
+                    "school_id": str(s.school_id),
+                    "name": students.full_name(p),
+                    "admission_number": s.admission_number,
+                    "status": s.status,
+                }
+            )
+        else:
+            hidden += 1
+    return {"items": items, "others": hidden}
