@@ -15,6 +15,7 @@ from app.modules.identity.models import Credential, LoginIdentity, UserAccount
 from app.modules.identity.normalise import normalise_identifier
 from app.modules.identity.otp import create_challenge, verify_challenge
 from app.modules.identity.passwords import check_password_rules, hash_password
+from app.modules.identity.sessions import revoke_all_for_account
 
 
 async def _identities(session: AsyncSession, account_id: uuid.UUID) -> list[LoginIdentity]:
@@ -114,6 +115,7 @@ async def confirm_reset(
         acct = await session.get(UserAccount, m.account_id)
         if acct and acct.kind == "staff" and acct.status == "active":
             await set_password(session, acct, new_password)
+            await revoke_all_for_account(session, acct.id, "password_reset")
             changed.append(acct)
             await emit(
                 session, "identity.password.reset", {"account_id": str(acct.id)}, org_id=acct.org_id
