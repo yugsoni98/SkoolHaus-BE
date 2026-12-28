@@ -16,10 +16,17 @@ from app.core.http.sensitive import redact
 from app.modules.academic.models import AcademicYear, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.audit.writer import audit
-from app.modules.identity.models import Person
-from app.modules.people import documents, guardians, students, visibility
-from app.modules.people.models import Enrolment, Guardian, Student, StudentGuardian
+from app.modules.identity.models import Person, UserAccount
+from app.modules.people import documents, guardians, staff, students, visibility
+from app.modules.people.models import (
+    Enrolment,
+    Guardian,
+    StaffProfile,
+    Student,
+    StudentGuardian,
+)
 from app.modules.people.schemas import (
+    CheckIn,
     ConsentIn,
     DocumentDecision,
     ElectivesIn,
@@ -28,9 +35,12 @@ from app.modules.people.schemas import (
     GuardianIn,
     GuardianPatch,
     IdentityIn,
+    LeaveIn,
     LinkIn,
     LinkPatch,
     RollNumbersIn,
+    StaffIn,
+    StaffPatch,
     StudentIn,
     StudentOut,
     StudentPatch,
@@ -706,3 +716,125 @@ async def add_consent(
         db, student, guardian_id, body.purpose, body.given, body.method, body.note, actor.account_id
     )
     return await documents.consents(db, student.id)
+
+
+# Staff --------------------------------------------------------------------------------
+
+ST_R, ST_W, ST_C = "people.staff.read", "people.staff.manage", "people.staff.read_checks"
+
+
+async def _staff(db: TenantDB, actor: Actor, staff_id: uuid.UUID, code: str) -> StaffProfile:
+    row = await staff.get(db, staff_id)
+    if not actor.scope_for(code).covers_school(row.main_school_id):
+        raise NotFound(code="record.not_found")
+    return row
+
+
+async def _staff_name(db: TenantDB, row: StaffProfile) -> str | None:
+    found = (
+        await db.execute(
+            select(Person)
+            .join(UserAccount, UserAccount.person_id == Person.id)
+            .where(UserAccount.id == row.account_id)
+        )
+    ).scalar_one_or_none()
+    return students.full_name(found) if found else None
+
+
+@router.get("/staff", dependencies=[require(ST_R)])
+async def list_staff(
+    actor: CurrentActor,
+    db: TenantDB,
+    school_id: uuid.UUID | None = None,
+    department: str | None = None,
+    designation: str | None = None,
+    include_left: bool = False,
+) -> dict[str, object]:
+    scope = actor.scope_for(ST_R)
+    stmt = (
+        select(StaffProfile, Person)
+        .join(UserAccount, UserAccount.id == StaffProfile.account_id)
+        .join(Person, Person.id == UserAccount.person_id)
+    )
+    if not scope.org:
+        stmt = stmt.where(StaffProfile.main_school_id.in_(scope.schools))
+    if school_id:
+        stmt = stmt.where(StaffProfile.main_school_id == school_id)
+    if department:
+        stmt = stmt.where(StaffProfile.department == department)
+    if designation:
+        stmt = stmt.where(StaffProfile.designation == designation)
+    if not include_left:
+        stmt = stmt.where(StaffProfile.status != "left")
+    rows = (await db.execute(stmt.order_by(StaffProfile.employee_code))).all()
+    return {"items": [staff.staff_out(s, students.full_name(p)) for s, p in rows]}
+
+
+@router.post("/staff", status_code=201, dependencies=[require(ST_W)])
+async def add_staff(
+    body: StaffIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    await visibility.require_school(actor, ST_W, body.main_school_id)
+    settings = await people_settings(request, db, actor, body.main_school_id)
+    row = await staff.create(db, body, settings, actor.account_id)
+    return staff.staff_out(row, await _staff_name(db, row))
+
+
+@router.get("/staff/safety-list", dependencies=[require(ST_C)])
+async def safety_list(
+    actor: CurrentActor, db: TenantDB, school_id: uuid.UUID | None = None
+) -> dict[str, object]:
+    scope = actor.scope_for(ST_C)
+    schools: set[uuid.UUID] | None = None if scope.org else set(scope.schools)
+    if school_id:
+        await visibility.require_school(actor, ST_C, school_id)
+        schools = {school_id}
+    return {"items": await staff.safety_list(db, schools), "required": list(staff.REQUIRED_CHECKS)}
+
+
+@router.get("/staff/{staff_id}", dependencies=[require(ST_R)])
+async def get_staff(staff_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    row = await _staff(db, actor, staff_id, ST_R)
+    return staff.staff_out(row, await _staff_name(db, row))
+
+
+@router.patch("/staff/{staff_id}", dependencies=[require(ST_W)])
+async def change_staff(
+    staff_id: uuid.UUID, body: StaffPatch, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    row = await _staff(db, actor, staff_id, ST_W)
+    if body.main_school_id:
+        await visibility.require_school(actor, ST_W, body.main_school_id)
+    row = await staff.change(db, row, body, actor.account_id)
+    return staff.staff_out(row, await _staff_name(db, row))
+
+
+@router.get("/staff/{staff_id}/checks", dependencies=[require(ST_C)])
+async def list_checks(staff_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
+    row = await _staff(db, actor, staff_id, ST_C)
+    return {"items": [staff.check_out(c) for c in await staff.checks(db, row.id)]}
+
+
+@router.post("/staff/{staff_id}/checks", status_code=201, dependencies=[require(ST_C)])
+async def add_check(
+    staff_id: uuid.UUID, body: CheckIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    row = await _staff(db, actor, staff_id, ST_C)
+    return staff.check_out(await staff.add_check(db, row, body, actor.account_id))
+
+
+@router.post("/staff/{staff_id}/leave", dependencies=[require(ST_W)])
+async def staff_leave(
+    staff_id: uuid.UUID, body: LeaveIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    row = await _staff(db, actor, staff_id, ST_W)
+    if row.account_id == actor.account_id:
+        raise ValidationFailed(
+            "Ask another admin to record your own leaving", code="people.leave_self"
+        )
+    row = await staff.leave(db, row, body.on, body.reason, actor.account_id)
+    return staff.staff_out(row, await _staff_name(db, row))

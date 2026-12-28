@@ -147,3 +147,36 @@ class ConsentRecord(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     given: Mapped[bool]
     method: Mapped[str] = mapped_column(String(12))  # paper, app, in_person
     note: Mapped[str | None] = mapped_column(String(300), default=None)
+
+
+class StaffProfile(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):
+    __tablename__ = "staff_profile"
+    __table_args__ = (UniqueConstraint("org_id", "employee_code"),)
+
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("user_account.id"), unique=True)
+    employee_code: Mapped[str] = mapped_column(String(40))
+    designation: Mapped[str] = mapped_column(String(80))
+    department: Mapped[str | None] = mapped_column(String(80), default=None)
+    main_school_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("school.id"), index=True)
+    joined_on: Mapped[date]
+    employment_type: Mapped[str] = mapped_column(String(16))
+    qualifications: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
+    can_teach: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
+    status: Mapped[str] = mapped_column(String(12), default="active")  # active, leaving, left
+    left_on: Mapped[date | None] = mapped_column(default=None)
+    leaving_reason: Mapped[str | None] = mapped_column(String(200), default=None)
+
+
+class StaffCheck(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):
+    __tablename__ = "staff_check"
+
+    staff_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("staff_profile.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(24))
+    done_on: Mapped[date]
+    valid_until: Mapped[date | None] = mapped_column(default=None)
+    result: Mapped[str] = mapped_column(String(12))  # clear, concern, pending
+    reference: Mapped[str | None] = mapped_column(String(100), default=None)
+    file_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("file_object.id"), default=None)
+    note: Mapped[str | None] = mapped_column(String(300), default=None)

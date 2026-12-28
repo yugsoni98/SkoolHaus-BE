@@ -33,6 +33,7 @@ celery_app.conf.update(
         "dispatch-outbox": {"task": "core.dispatch_outbox", "schedule": 2.0},
         "audit-partitions": {"task": "audit.add_partitions", "schedule": 6 * 3600.0},
         "audit-verify": {"task": "audit.verify_chains", "schedule": 24 * 3600.0},
+        "people-end-leavers": {"task": "people.end_leavers", "schedule": 3600.0},
     },
 )
 
@@ -114,3 +115,11 @@ def audit_verify_chains() -> int:
     from app.modules.audit.verify import verify_all
 
     return sum(1 for r in run_async(verify_all) if not r.ok)
+
+
+@celery_app.task(name="people.end_leavers")  # type: ignore[untyped-decorator]
+def people_end_leavers() -> int:
+    """Staff whose leaving date has come lose access; runs hourly so a date is met that day."""
+    from app.modules.people.staff import end_leavers
+
+    return run_async(end_leavers)

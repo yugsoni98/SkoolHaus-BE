@@ -224,3 +224,51 @@ class ConsentIn(BaseModel):
     method: Literal["paper", "app", "in_person"] = "in_person"
     guardian_id: uuid.UUID | None = None
     note: str | None = Field(default=None, max_length=300)
+
+
+class Qualification(BaseModel):
+    degree: str = Field(max_length=80)
+    subject: str | None = Field(default=None, max_length=80)
+    institution: str | None = Field(default=None, max_length=150)
+    year: int | None = Field(default=None, ge=1950, le=2100)
+
+
+Employment = Literal["permanent", "probation", "contract", "part_time", "visiting"]
+
+
+class StaffIn(BaseModel):
+    account_id: uuid.UUID
+    designation: str = Field(min_length=2, max_length=80)
+    department: str | None = Field(default=None, max_length=80)
+    main_school_id: uuid.UUID
+    joined_on: date
+    employment_type: Employment = "permanent"
+    qualifications: list[Qualification] = Field(default=[], max_length=10)
+    can_teach: list[str] = Field(default=[], max_length=20)
+    employee_code: str | None = Field(default=None, max_length=40)
+
+
+class StaffPatch(BaseModel):
+    designation: str | None = Field(default=None, min_length=2, max_length=80)
+    department: str | None = Field(default=None, max_length=80)
+    main_school_id: uuid.UUID | None = None
+    employment_type: Employment | None = None
+    qualifications: list[Qualification] | None = Field(default=None, max_length=10)
+    can_teach: list[str] | None = Field(default=None, max_length=20)
+
+
+CheckKind = Literal["police_verification", "psychometric", "medical", "reference"]
+
+
+class CheckIn(BaseModel):
+    kind: CheckKind
+    done_on: date
+    valid_until: date | None = None
+    result: Literal["clear", "concern", "pending"]
+    reference: str | None = Field(default=None, max_length=100)
+    note: str | None = Field(default=None, max_length=300)
+
+
+class LeaveIn(BaseModel):
+    on: date
+    reason: str = Field(min_length=3, max_length=200)
