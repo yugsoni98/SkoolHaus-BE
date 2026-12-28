@@ -38,6 +38,8 @@ class Settings(BaseSettings):
         "audit",
         "platform_ops",
         "academic",
+        "people",
+        "admissions",
     ]
     celery_eager: bool = False
     # Identity (B1)
@@ -54,6 +56,11 @@ class Settings(BaseSettings):
     platform_ops_ip_allowlist: list[str] = []  # CIDRs; required in production
     access_token_minutes: int = 15
     totp_encryption_key: str = ""
+    # People (B3)
+    identity_encryption_key: str = ""  # Aadhaar and other government numbers
+    files_dir: str = ".files"  # local object storage in development
+    files_max_bytes: int = 5 * 1024 * 1024
+    file_link_seconds: int = 300
 
     @property
     def is_deployed(self) -> bool:

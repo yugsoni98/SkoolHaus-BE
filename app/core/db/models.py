@@ -5,6 +5,7 @@ from app.core.db.base import Base
 
 def load_all_models() -> type[Base]:
     import app.core.events.models
+    import app.core.files.models
     import app.core.modules.models
     import app.modules.academic.models
     import app.modules.access.models
