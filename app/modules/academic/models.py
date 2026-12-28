@@ -146,3 +146,38 @@ class ClassSubject(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     assessed: Mapped[str] = mapped_column(String(8), default="marks")  # marks, grades, none
     section_ids: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
     stream_ids: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
+
+
+class TeachingAssignment(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "teaching_assignment"
+
+    year_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("academic_year.id", ondelete="CASCADE"), index=True
+    )
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("user_account.id"))
+    section_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("section.id", ondelete="CASCADE"), index=True
+    )
+    subject_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("subject.id"), default=None)
+    kind: Mapped[str] = mapped_column(String(16))  # class_teacher, subject_teacher, co_teacher
+    valid_from: Mapped[date]
+    valid_until: Mapped[date | None] = mapped_column(default=None)
+
+
+class PromotionMap(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "promotion_map"
+    __table_args__ = (UniqueConstraint("to_year_id", "from_class_id"),)
+
+    from_year_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("academic_year.id", ondelete="CASCADE")
+    )
+    to_year_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("academic_year.id", ondelete="CASCADE"), index=True
+    )
+    from_class_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("school_class.id", ondelete="CASCADE")
+    )
+    to_class_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("school_class.id", ondelete="CASCADE"), default=None
+    )
+    leaves: Mapped[bool] = mapped_column(default=False)

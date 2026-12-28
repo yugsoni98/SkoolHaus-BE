@@ -11,9 +11,19 @@ from sqlalchemy.exc import IntegrityError
 from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
 from app.core.http.errors import Conflict, Forbidden, NotFound, ValidationFailed
-from app.modules.academic import calendar, structure, subjects, visibility, years
-from app.modules.academic.models import AcademicTerm, AcademicYear, House, SchoolClass, Stream
+from app.modules.academic import calendar, structure, subjects, teaching, visibility, years
+from app.modules.academic.models import (
+    AcademicTerm,
+    AcademicYear,
+    House,
+    SchoolClass,
+    Section,
+    Stream,
+    TeachingAssignment,
+)
 from app.modules.academic.schemas import (
+    AssignmentIn,
+    AssignmentPatch,
     ClassIn,
     ClassPatch,
     EntryIn,
@@ -685,7 +695,22 @@ async def _class(
 @router.get("/classes/{class_id}/plan", dependencies=[require(SUBJ_R)])
 async def get_plan(class_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
     _, cls = await _class(db, actor, class_id, SUBJ_R)
+    await _own_class(db, actor, cls, SUBJ_R)
     return await subjects.plan(db, cls)
+
+
+async def _own_class(db: TenantDB, actor: Actor, cls: SchoolClass, code: str) -> None:
+    """A section-scoped reader sees a class only through a section they teach."""
+    scope = actor.scope_for(code)
+    if scope.covers_school(cls.school_id):
+        return
+    mine = (
+        await db.execute(
+            select(Section.id).where(Section.class_id == cls.id, Section.id.in_(scope.sections))
+        )
+    ).first()
+    if mine is None:
+        raise NotFound(code="record.not_found")
 
 
 def _specs(body: PlanIn) -> tuple[list[subjects.GroupSpec], list[subjects.LineSpec]]:
@@ -721,6 +746,7 @@ async def check_plan(
     class_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
 ) -> dict[str, object]:
     _, cls = await _class(db, actor, class_id, SUBJ_R)
+    await _own_class(db, actor, cls, SUBJ_R)
     problems = await subjects.check_plan(
         db, cls, await _settings(request, db, actor, cls.school_id)
     )
@@ -746,3 +772,61 @@ async def plan_preset(
         allow_problems=True,
     )
     return {**await subjects.plan(db, cls), "problems": problems}
+
+
+# Teaching assignments -----------------------------------------------------------------
+
+ASSIGN_R, ASSIGN_W = "academic.assignment.read", "academic.assignment.manage"
+
+
+@router.get("/teaching-assignments", dependencies=[require(ASSIGN_R)])
+async def list_assignments(
+    year_id: uuid.UUID,
+    actor: CurrentActor,
+    db: TenantDB,
+    section_id: uuid.UUID | None = None,
+    account_id: uuid.UUID | None = None,
+    current_only: bool = False,
+) -> dict[str, object]:
+    year = await _year(db, actor, year_id, ASSIGN_R)
+    stmt = select(TeachingAssignment).where(TeachingAssignment.year_id == year.id)
+    if section_id:
+        stmt = stmt.where(TeachingAssignment.section_id == section_id)
+    if account_id:
+        stmt = stmt.where(TeachingAssignment.account_id == account_id)
+    rows = (await db.execute(stmt.order_by(TeachingAssignment.valid_from))).scalars().all()
+    scope = actor.scope_for(ASSIGN_R)
+    items = [teaching.out(r) for r in rows if scope.covers_section(year.school_id, r.section_id)]
+    if current_only:
+        items = [i for i in items if i["current"]]
+    return {"items": items}
+
+
+@router.post("/teaching-assignments", status_code=201, dependencies=[require(ASSIGN_W)])
+async def add_assignment(
+    body: AssignmentIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    not_during_support(actor)
+    section = await structure.get_section(db, body.section_id)
+    year = await _year(db, actor, section.year_id, ASSIGN_W)
+    row = await teaching.assign(
+        db,
+        year,
+        section,
+        body.account_id,
+        body.subject_id,
+        body.kind,
+        body.valid_from,
+        actor.account_id,
+    )
+    return teaching.out(row)
+
+
+@router.patch("/teaching-assignments/{assignment_id}", dependencies=[require(ASSIGN_W)])
+async def end_assignment(
+    assignment_id: uuid.UUID, body: AssignmentPatch, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    not_during_support(actor)
+    row = await teaching.get(db, assignment_id)
+    year = await _year(db, actor, row.year_id, ASSIGN_W)
+    return teaching.out(await teaching.end(db, year, row, body.valid_until))

@@ -297,3 +297,15 @@ class PlanIn(BaseModel):
     groups: list[GroupIn] = Field(default_factory=list, max_length=20)
     lines: list[LineIn] = Field(default_factory=list, max_length=40)
     allow_problems: bool = False
+
+
+class AssignmentIn(BaseModel):
+    section_id: uuid.UUID
+    account_id: uuid.UUID
+    subject_id: uuid.UUID | None = None
+    kind: Literal["class_teacher", "subject_teacher", "co_teacher"]
+    valid_from: date | None = None
+
+
+class AssignmentPatch(BaseModel):
+    valid_until: date
