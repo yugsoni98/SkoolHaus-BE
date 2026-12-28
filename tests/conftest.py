@@ -38,6 +38,13 @@ def alembic_config() -> Config:
 
 
 @pytest.fixture(scope="session", autouse=True)
+def clean_redis() -> None:
+    import redis
+
+    redis.Redis.from_url(get_settings().redis_url).flushdb()
+
+
+@pytest.fixture(scope="session", autouse=True)
 def migrated_database() -> None:
     cfg = alembic_config()
     command.downgrade(cfg, "base")

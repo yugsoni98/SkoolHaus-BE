@@ -95,14 +95,15 @@ class ModuleRegistry:
     def mount(self, app: FastAPI, prefix: str = "/api/v1") -> None:
         self.load_handlers()
         for m in self.manifests:
-            if not m.router:
-                continue
-            router: APIRouter = _import(m.router)
             dependencies = []
             if m.kind == "switchable":
                 from app.core.modules.guard import require_module
 
                 dependencies.append(require_module(m.key))
-            app.include_router(
-                router, prefix=f"{prefix}/{m.key}", tags=[m.key], dependencies=dependencies
-            )
+            mounts = [(m.router, f"/{m.key}")] if m.router else []
+            mounts += list(m.extra_routers)
+            for path, sub in mounts:
+                router: APIRouter = _import(path)
+                app.include_router(
+                    router, prefix=f"{prefix}{sub}", tags=[m.key], dependencies=dependencies
+                )

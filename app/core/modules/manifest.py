@@ -38,7 +38,8 @@ class ModuleManifest:
     version: str
     kind: ModuleKind
     depends_on: tuple[str, ...] = ()
-    router: str | None = None  # "app.modules.fees.router:router"
+    router: str | None = None  # "app.modules.fees.router:router", mounted at /api/v1/<key>
+    extra_routers: tuple[tuple[str, str], ...] = ()  # (import path, prefix under /api/v1)
     permissions: tuple[PermissionDef, ...] = ()
     settings_schema: type[BaseModel] | None = None
     menu: tuple[MenuItem, ...] = ()

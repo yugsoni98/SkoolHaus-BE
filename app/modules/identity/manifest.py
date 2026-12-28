@@ -6,6 +6,7 @@ manifest = ModuleManifest(
     version="0.1.0",
     kind="core",
     depends_on=("platform",),
+    extra_routers=(("app.modules.identity.auth_router:router", "/auth"),),
     permissions=(
         PermissionDef("identity.account.read", "See accounts in your scope"),
         PermissionDef("identity.account.invite", "Invite people to sign in"),
