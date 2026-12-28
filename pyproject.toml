@@ -50,7 +50,7 @@ plugins = ["pydantic.mypy"]
 exclude = ["migrations/"]
 
 [[tool.mypy.overrides]]
-module = ["celery.*", "kombu.*", "uuid_utils.*"]
+module = ["celery.*", "kombu.*", "uuid_utils.*", "sentry_sdk.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
@@ -62,7 +62,10 @@ addopts = "-q"
 
 [tool.coverage.run]
 source = ["app"]
-omit = ["app/core/telemetry.py"]
+omit = ["app/core/telemetry.py", "app/cli.py"]
+
+[tool.coverage.report]
+fail_under = 85
 
 [dependency-groups]
 dev = [

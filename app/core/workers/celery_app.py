@@ -52,10 +52,21 @@ def send_to_queue(handler_name: str, event_id: uuid.UUID, queue: str) -> None:
     run_handler.apply_async(args=[handler_name, str(event_id)], queue=queue)
 
 
+def _collect_then_send(
+    work: Callable[[async_sessionmaker[AsyncSession], outbox.Sender], Awaitable[int]],
+) -> int:
+    """Run the claim in its own loop, and only queue tasks after its transaction commits."""
+    pending: list[tuple[str, uuid.UUID, str]] = []
+    count = run_async(lambda s: work(s, lambda h, e, q: pending.append((h, e, q))))
+    for handler_name, event_id, queue in pending:
+        send_to_queue(handler_name, event_id, queue)
+    return count
+
+
 @celery_app.task(name="core.dispatch_outbox")  # type: ignore[untyped-decorator]
 def dispatch_outbox() -> int:
     _load_handlers()
-    return run_async(lambda s: outbox.dispatch_once(s, send_to_queue))
+    return _collect_then_send(outbox.dispatch_once)
 
 
 @celery_app.task(  # type: ignore[untyped-decorator]
@@ -78,7 +89,7 @@ def run_handler(self: Any, handler_name: str, event_id: str) -> bool:
 @celery_app.task(name="core.replay_dead_letters")  # type: ignore[untyped-decorator]
 def replay_dead_letters() -> int:
     _load_handlers()
-    return run_async(lambda s: outbox.replay_dead_letters(s, send_to_queue))
+    return _collect_then_send(outbox.replay_dead_letters)
 
 
 def _load_handlers() -> None:

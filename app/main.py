@@ -15,6 +15,7 @@ from app.core.http.middleware import RequestContextMiddleware
 from app.core.logging import configure_logging, get_logger
 from app.core.modules.registry import ModuleRegistry, discover
 from app.core.redis import check_redis
+from app.core.telemetry import setup_telemetry
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.state.registry = registry
     registry.mount(app)
+    setup_telemetry(app, settings)
     return app
 
 
