@@ -71,3 +71,59 @@ TEMPLATES: tuple[RoleTemplate, ...] = (
 
 BY_KEY = {t.key: t for t in TEMPLATES}
 OWNER = "org_owner"
+
+# Codes each phase adds to the templates. A new organisation gets every version; an existing
+# role gets the versions after its own template_version at the next start, so codes a school
+# removed from its copy earlier stay removed.
+_B2_READ = (
+    "academic.year.read",
+    "academic.calendar.read",
+    "academic.structure.read",
+    "academic.subject.read",
+)
+_B2_ALL = (
+    *_B2_READ,
+    "platform.school.manage",
+    "platform.setting.read",
+    "platform.setting.manage",
+    "platform.custom_field.read",
+    "platform.custom_field.manage",
+    "academic.year.manage",
+    "academic.calendar.manage",
+    "academic.structure.manage",
+    "academic.subject.manage",
+    "academic.assignment.read",
+    "academic.assignment.manage",
+)
+ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
+    2: {
+        "org_owner": _B2_ALL,
+        "school_admin": _B2_ALL,
+        "principal": (
+            *_B2_READ,
+            "platform.setting.read",
+            "platform.custom_field.read",
+            "academic.assignment.read",
+            "academic.calendar.manage",
+            "academic.structure.manage",
+            "academic.subject.manage",
+            "academic.assignment.manage",
+        ),
+        "accountant": ("academic.year.read", "academic.structure.read"),
+        "class_teacher": _B2_READ,
+        "subject_teacher": _B2_READ,
+        "front_desk": ("academic.year.read", "academic.calendar.read", "academic.structure.read"),
+        "guardian": ("academic.calendar.read",),
+        "student": ("academic.calendar.read",),
+    },
+}
+CURRENT_VERSION = max(ADDITIONS, default=1)
+
+
+def codes_for(key: str, after_version: int = 0) -> tuple[str, ...]:
+    """Every code of a template, or only those added after a version."""
+    base = BY_KEY[key].codes if after_version < 1 else ()
+    extra = tuple(
+        c for v, adds in sorted(ADDITIONS.items()) if v > after_version for c in adds.get(key, ())
+    )
+    return tuple(dict.fromkeys((*base, *extra)))

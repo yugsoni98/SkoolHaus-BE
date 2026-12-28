@@ -3,7 +3,7 @@
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,7 +14,7 @@ from app.core.modules.registry import ModuleRegistry
 from app.modules.access import permissions as perms
 from app.modules.access.models import Permission, Role, RoleAssignment, RolePermission
 from app.modules.access.permissions import Effective, Scope
-from app.modules.access.templates import OWNER, TEMPLATES
+from app.modules.access.templates import CURRENT_VERSION, OWNER, TEMPLATES, codes_for
 from app.modules.identity.models import UserAccount
 
 SCOPE_TYPES = ("organisation", "schools", "sections", "children", "self")
@@ -104,10 +104,11 @@ async def seed_templates(session: AsyncSession, org_id: uuid.UUID) -> dict[str, 
             template_key=t.key,
             system=t.system,
             mfa_required=t.mfa_required,
+            template_version=CURRENT_VERSION,
         )
         session.add(role)
         await session.flush()
-        for code in t.codes:
+        for code in codes_for(t.key):
             if code in known:
                 session.add(RolePermission(role_id=role.id, code=code, org_id=org_id))
         roles[t.key] = role
@@ -312,3 +313,37 @@ async def unassign(session: AsyncSession, grantor: Grantor, assignment_id: uuid.
             "template": role.template_key,
         },
     )
+
+
+async def upgrade_templates(session: AsyncSession) -> int:
+    """Give each organisation's template roles the codes added since their version. Runs at
+    start-up after the permission sync; returns how many roles changed."""
+    known = await _known_codes(session)
+    orgs = (await session.execute(text("SELECT org_id FROM tenant_route"))).scalars().all()
+    changed = 0
+    for org_id in orgs:
+        await session.execute(text("SELECT set_config('app.org_id', :o, true)"), {"o": str(org_id)})
+        roles = (
+            (
+                await session.execute(
+                    select(Role).where(
+                        Role.template_key.is_not(None), Role.template_version < CURRENT_VERSION
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for role in roles:
+            if role.template_key not in {t.key for t in TEMPLATES}:
+                continue
+            have = await _role_codes(session, role.id)
+            for code in codes_for(role.template_key, role.template_version):
+                if code in known and code not in have:
+                    session.add(RolePermission(role_id=role.id, code=code, org_id=org_id))
+            role.template_version = CURRENT_VERSION
+            changed += 1
+            await session.flush()
+            await perms.invalidate(session, org_id, await _holders(session, role.id))
+    await session.execute(text("SELECT set_config('app.org_id', '', true)"))
+    return changed

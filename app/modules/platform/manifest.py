@@ -10,6 +10,7 @@ manifest = ModuleManifest(
     event_handlers="app.modules.platform.events",
     permissions=(
         PermissionDef("platform.school.read", "See schools of the organisation"),
+        PermissionDef("platform.school.manage", "Change a school's profile, week and branding"),
         PermissionDef("platform.module.manage", "Switch modules on or off for a school"),
         PermissionDef(
             "platform.organisation.manage",

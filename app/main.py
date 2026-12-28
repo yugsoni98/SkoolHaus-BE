@@ -36,6 +36,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     from app.modules.access.service import sync_permissions
 
                     await sync_permissions(session, registry)
+                    from app.modules.access.service import upgrade_templates
+
+                    await upgrade_templates(session)
+                if "platform" in registry.by_key:
+                    from app.modules.platform.service import sync_lists
+
+                    await sync_lists(session)
         except Exception as exc:  # the API still serves health checks
             get_logger("startup").error("catalogue_sync_failed", error=type(exc).__name__)
         yield

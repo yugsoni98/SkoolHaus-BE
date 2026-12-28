@@ -37,6 +37,7 @@ async def sync_all() -> None:
 
         await sync_catalogue(s, registry)
         await sync_permissions(s, registry)
+        await platform.sync_lists(s)
 
 
 async def make_org_setup() -> OrgSetup:

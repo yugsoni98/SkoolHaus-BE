@@ -63,3 +63,70 @@ async def enable_module(
             session, "module.enabled", {"school_id": str(school_id), "module_key": module_key}
         )
     return row
+
+
+async def sync_lists(session: AsyncSession) -> None:
+    """Upsert the shared lists from app.modules.platform.lists."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    from app.modules.platform.lists import BOARD_RULES, GRADE_LEVELS, LANGUAGES
+    from app.modules.platform.models import BoardRule, GradeLevel, Language
+
+    for code, native, english, indian in LANGUAGES:
+        stmt = insert(Language).values(
+            code=code, native_name=native, english_name=english, indian=indian
+        )
+        await session.execute(
+            stmt.on_conflict_do_update(
+                index_elements=[Language.code],
+                set_={"native_name": native, "english_name": english, "indian": indian},
+            )
+        )
+    for code, position, stage, name in GRADE_LEVELS:
+        stmt = insert(GradeLevel).values(
+            code=code, position=position, stage=stage, default_name=name
+        )
+        await session.execute(
+            stmt.on_conflict_do_update(
+                index_elements=[GradeLevel.code],
+                set_={"position": position, "stage": stage, "default_name": name},
+            )
+        )
+    for r in BOARD_RULES:
+        values = {
+            "board": r.board,
+            "grades": list(r.grades),
+            "kind": r.kind,
+            "params": r.params,
+            "description": r.description,
+        }
+        stmt = insert(BoardRule).values(key=r.key, **values)
+        await session.execute(
+            stmt.on_conflict_do_update(index_elements=[BoardRule.key], set_=values)
+        )
+
+
+async def update_school(
+    session: AsyncSession, school: School, changes: dict[str, object], actor_id: uuid.UUID | None
+) -> dict[str, object]:
+    """Apply validated profile changes; returns the before and after of each field."""
+    from app.modules.audit.writer import audit
+
+    diff: dict[str, object] = {}
+    for field, value in changes.items():
+        before = getattr(school, field)
+        if before != value:
+            diff[field] = {"before": before, "after": value}
+            setattr(school, field, value)
+    if diff:
+        school.updated_by = actor_id
+        await session.flush()
+        await emit(session, "school.changed", {"school_id": str(school.id), "fields": sorted(diff)})
+        await audit(
+            session,
+            "platform.school.changed",
+            target_type="school",
+            target_id=school.id,
+            changes=diff,
+        )
+    return diff

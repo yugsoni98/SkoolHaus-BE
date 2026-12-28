@@ -53,3 +53,7 @@ uploads/
 
 # Local signing keys
 .keys/
+
+# Local service data
+dump.rdb
+celerybeat-schedule.db
