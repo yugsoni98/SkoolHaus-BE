@@ -272,3 +272,30 @@ class CheckIn(BaseModel):
 class LeaveIn(BaseModel):
     on: date
     reason: str = Field(min_length=3, max_length=200)
+
+
+class StudentLeaveIn(BaseModel):
+    on: date
+    reason: str = Field(min_length=3, max_length=200)
+    kind: Literal["transfer", "dropout", "relocation", "other"] = "transfer"
+
+
+class TcIn(BaseModel):
+    dues_cleared: bool
+    reason_for_leaving: str | None = Field(default=None, max_length=200)
+    conduct: str = Field(default="Good", max_length=60)
+    qualified_for_promotion: Literal["yes", "no", "not_applicable"] = "not_applicable"
+    games_and_activities: str | None = Field(default=None, max_length=200)
+    remarks: str | None = Field(default=None, max_length=300)
+    applied_on: date | None = None
+
+
+class TcCancelIn(BaseModel):
+    reason: str = Field(min_length=10, max_length=300)
+    reissue: bool = True
+
+
+class PromoteIn(BaseModel):
+    to_year_id: uuid.UUID
+    dry_run: bool = True
+    detain: list[uuid.UUID] = Field(default=[], max_length=2000)  # enrolment ids

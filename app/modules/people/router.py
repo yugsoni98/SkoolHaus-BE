@@ -17,13 +17,14 @@ from app.modules.academic.models import AcademicYear, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.audit.writer import audit
 from app.modules.identity.models import Person, UserAccount
-from app.modules.people import documents, guardians, staff, students, visibility
+from app.modules.people import documents, guardians, leaving, staff, students, visibility
 from app.modules.people.models import (
     Enrolment,
     Guardian,
     StaffProfile,
     Student,
     StudentGuardian,
+    TransferCertificate,
 )
 from app.modules.people.schemas import (
     CheckIn,
@@ -38,12 +39,16 @@ from app.modules.people.schemas import (
     LeaveIn,
     LinkIn,
     LinkPatch,
+    PromoteIn,
     RollNumbersIn,
     StaffIn,
     StaffPatch,
     StudentIn,
+    StudentLeaveIn,
     StudentOut,
     StudentPatch,
+    TcCancelIn,
+    TcIn,
 )
 from app.modules.people.settings import PeopleSettings
 from app.modules.platform import settings_store
@@ -847,3 +852,105 @@ async def staff_leave(
         )
     row = await staff.leave(db, row, body.on, body.reason, actor.account_id)
     return staff.staff_out(row, await _staff_name(db, row))
+
+
+# Leaving, transfer certificates and promotion -----------------------------------------
+
+TC = "people.tc.issue"
+
+
+@router.post("/students/{student_id}/leave", dependencies=[require(S_W)])
+async def student_leave(
+    student_id: uuid.UUID, body: StudentLeaveIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    student = await visibility.get_visible(db, actor, S_W, student_id)
+    await visibility.require_school(actor, S_W, student.school_id)
+    await leaving.leave(db, student, body.on, body.reason, body.kind, actor.account_id)
+    return await _detail(db, actor, student)
+
+
+@router.get("/students/{student_id}/transfer-certificates", dependencies=[require(S_R)])
+async def list_tcs(student_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
+    student = await visibility.get_visible(db, actor, S_R, student_id)
+    rows = (
+        await db.execute(
+            select(TransferCertificate)
+            .where(TransferCertificate.student_id == student.id)
+            .order_by(TransferCertificate.created_at)
+        )
+    ).scalars()
+    return {"items": [leaving.tc_out(t) for t in rows]}
+
+
+@router.post(
+    "/students/{student_id}/transfer-certificate", status_code=201, dependencies=[require(TC)]
+)
+async def issue_tc(
+    student_id: uuid.UUID, body: TcIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    student = await visibility.get_visible(db, actor, TC, student_id)
+    await visibility.require_school(actor, TC, student.school_id)
+    settings = await people_settings(request, db, actor, student.school_id)
+    return leaving.tc_out(await leaving.issue_tc(db, student, body, settings, actor.account_id))
+
+
+async def _tc(db: TenantDB, actor: Actor, tc_id: uuid.UUID) -> TransferCertificate:
+    row = await leaving.get_tc(db, tc_id)
+    await visibility.require_school(actor, TC, row.school_id)
+    return row
+
+
+@router.post(
+    "/transfer-certificates/{tc_id}/duplicate", status_code=201, dependencies=[require(TC)]
+)
+async def tc_duplicate(tc_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    not_during_support(actor)
+    return leaving.tc_out(
+        await leaving.duplicate(db, await _tc(db, actor, tc_id), actor.account_id)
+    )
+
+
+@router.post("/transfer-certificates/{tc_id}/cancel", dependencies=[require(TC)])
+async def tc_cancel(
+    tc_id: uuid.UUID, body: TcCancelIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    row = await _tc(db, actor, tc_id)
+    await leaving.cancel(db, row, body.reason)
+    out: dict[str, Any] = {"cancelled": leaving.tc_out(row)}
+    if body.reissue:
+        student = await db.get(Student, row.student_id)
+        assert student is not None
+        settings = await people_settings(request, db, actor, student.school_id)
+        again = TcIn(
+            dues_cleared=True,
+            **{
+                k: row.fields.get(k)
+                for k in ("reason_for_leaving", "games_and_activities", "remarks")
+            },
+            conduct=row.fields.get("conduct") or "Good",
+            qualified_for_promotion=row.fields.get("qualified_for_promotion") or "not_applicable",
+        )
+        out["reissued"] = leaving.tc_out(
+            await leaving.issue_tc(
+                db, student, again, settings, actor.account_id, reissue_of=row.id
+            )
+        )
+    return out
+
+
+@router.post("/years/{year_id}/promote", dependencies=[require("people.student.promote")])
+async def promote(
+    year_id: uuid.UUID, body: PromoteIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    year = await db.get(AcademicYear, year_id)
+    to_year = await db.get(AcademicYear, body.to_year_id)
+    if year is None or to_year is None:
+        raise NotFound(code="record.not_found")
+    await visibility.require_school(actor, "people.student.promote", year.school_id)
+    return await leaving.promote(
+        db, year, to_year, set(body.detain), body.dry_run, actor.account_id
+    )

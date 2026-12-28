@@ -180,3 +180,21 @@ class StaffCheck(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):
     reference: Mapped[str | None] = mapped_column(String(100), default=None)
     file_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("file_object.id"), default=None)
     note: Mapped[str | None] = mapped_column(String(300), default=None)
+
+
+class TransferCertificate(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    """Issued certificates never change. A correction cancels and reissues with a new serial;
+    a lost one is reprinted as a numbered duplicate of the same serial."""
+
+    __tablename__ = "transfer_certificate"
+    __table_args__ = (UniqueConstraint("school_id", "serial_number", "copy"),)
+
+    student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("student.id"), index=True)
+    serial_number: Mapped[str] = mapped_column(String(40))
+    copy: Mapped[int] = mapped_column(default=0)  # 0 is the original, 1.. are duplicates
+    issued_on: Mapped[date]
+    status: Mapped[str] = mapped_column(String(12), default="issued")  # issued, cancelled
+    fields: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+    dues_cleared_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    reissue_of: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    cancel_reason: Mapped[str | None] = mapped_column(String(300), default=None)
