@@ -11,11 +11,20 @@ from sqlalchemy.exc import IntegrityError
 from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
 from app.core.http.errors import Conflict, Forbidden, NotFound, ValidationFailed
-from app.modules.academic import calendar, structure, subjects, teaching, visibility, years
+from app.modules.academic import (
+    calendar,
+    rollover,
+    structure,
+    subjects,
+    teaching,
+    visibility,
+    years,
+)
 from app.modules.academic.models import (
     AcademicTerm,
     AcademicYear,
     House,
+    PromotionMap,
     SchoolClass,
     Section,
     Stream,
@@ -35,6 +44,7 @@ from app.modules.academic.schemas import (
     NamedPatch,
     PlanIn,
     PresetIn,
+    RolloverIn,
     SectionIn,
     SectionPatch,
     StreamIn,
@@ -830,3 +840,47 @@ async def end_assignment(
     row = await teaching.get(db, assignment_id)
     year = await _year(db, actor, row.year_id, ASSIGN_W)
     return teaching.out(await teaching.end(db, year, row, body.valid_until))
+
+
+# Rollover -----------------------------------------------------------------------------
+
+
+@router.post("/years/{year_id}/rollover", dependencies=[require("academic.year.manage")])
+async def rollover_year(
+    year_id: uuid.UUID, body: RolloverIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    not_during_support(actor)
+    year = await _year(db, actor, year_id, "academic.year.manage")
+    summary = await rollover.rollover(
+        db,
+        year,
+        rollover.Options(
+            body.start_date,
+            body.end_date,
+            body.name,
+            body.copy_teachers,
+            set(body.skip_section_ids),
+        ),
+        body.dry_run,
+        actor.account_id,
+    )
+    return summary.out()
+
+
+@router.get("/years/{year_id}/promotion-map", dependencies=[require("academic.year.read")])
+async def promotion_map(year_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
+    """For a new year: where each class of the year before moves by default."""
+    year = await _year(db, actor, year_id, "academic.year.read")
+    rows = (
+        await db.execute(select(PromotionMap).where(PromotionMap.to_year_id == year.id))
+    ).scalars()
+    return {
+        "items": [
+            {
+                "from_class_id": str(r.from_class_id),
+                "to_class_id": str(r.to_class_id) if r.to_class_id else None,
+                "leaves": r.leaves,
+            }
+            for r in rows
+        ]
+    }

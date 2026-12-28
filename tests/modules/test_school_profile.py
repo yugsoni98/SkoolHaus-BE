@@ -135,3 +135,7 @@ async def test_old_template_roles_get_new_codes_once() -> None:
         assert role is not None
     assert "audit.event.read" not in codes
     assert role.template_version == 2
+    assert "academic.year.read" in codes  # the B2 code came back
+    assert "academic.assignment.manage" in codes
+    async with unit_of_work() as db:
+        assert await upgrade_templates(db) == 0  # a second run changes nothing

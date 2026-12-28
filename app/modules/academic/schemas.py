@@ -309,3 +309,12 @@ class AssignmentIn(BaseModel):
 
 class AssignmentPatch(BaseModel):
     valid_until: date
+
+
+class RolloverIn(BaseModel):
+    dry_run: bool = True
+    start_date: date | None = None
+    end_date: date | None = None
+    name: str | None = Field(default=None, max_length=20)
+    copy_teachers: bool = True
+    skip_section_ids: list[uuid.UUID] = []
