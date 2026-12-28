@@ -666,7 +666,7 @@ async def export_csv(db: AsyncSession, plan: AssessmentPlan, board: str) -> str:
                 (Enrolment.student_id == Student.id) & (Enrolment.year_id == plan.year_id),
             )
             .where(ExamResult.plan_id == plan.id)
-            .order_by(Enrolment.roll_number.nulls_last())
+            .order_by(Enrolment.roll_number.nulls_last(), Person.first_name, Student.id)
         )
     ).all()
     board_codes = {

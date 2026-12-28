@@ -29,7 +29,7 @@ async def home(request: Request, actor: CurrentActor, db: TenantDB) -> dict[str,
                 select(Student, Person)
                 .join(Person, Person.id == Student.person_id)
                 .where(Student.id.in_(own_student_ids(actor)), Student.status == "enrolled")
-                .order_by(Person.birth_date)
+                .order_by(Person.birth_date, Person.first_name, Student.id)
             )
         ).all()
     ]
