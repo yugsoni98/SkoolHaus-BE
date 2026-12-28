@@ -75,6 +75,22 @@ async def seed() -> None:
     )
 
 
+async def create_operator(email: str, name: str) -> None:
+    import getpass
+
+    from app.modules.identity.totp import provisioning_uri
+    from app.modules.platform_ops.service import create_operator as make
+
+    password = getpass.getpass("Password for the operator (not shown): ")
+    if password != getpass.getpass("Type it again: "):
+        raise SystemExit("The two passwords differ")
+    async with unit_of_work() as s:
+        op, secret = await make(s, email, name, password)
+    print(f"operator {op.id} created")
+    print("Add this to the operator's authenticator app now; it is not shown again:")
+    print(provisioning_uri(secret, op.email))
+
+
 async def audit_verify(org: uuid.UUID | None) -> int:
     from app.modules.audit.verify import verify_all, verify_org
 
@@ -103,6 +119,9 @@ def main() -> None:
     e.add_argument("--school", type=uuid.UUID, required=True)
     e.add_argument("--module", required=True)
     sub.add_parser("seed")
+    o = sub.add_parser("create-operator", help="add a ClassHive support operator")
+    o.add_argument("--email", required=True)
+    o.add_argument("--name", required=True)
     v = sub.add_parser("audit-verify")
     v.add_argument("--org", type=uuid.UUID)
     args = parser.parse_args()
@@ -118,6 +137,8 @@ def main() -> None:
         )
     elif args.cmd == "enable-module":
         asyncio.run(enable(args.org, args.school, args.module))
+    elif args.cmd == "create-operator":
+        asyncio.run(create_operator(args.email, args.name))
     elif args.cmd == "audit-verify":
         raise SystemExit(asyncio.run(audit_verify(args.org)))
     else:

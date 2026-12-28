@@ -1,9 +1,12 @@
 from fastapi import APIRouter, Query
+from pydantic import BaseModel
 
 from app.core.http.deps import TenantDB
+from app.core.http.errors import NotFound
 from app.core.http.pagination import Page, page_from_rows, paginate
-from app.modules.access.actor import CurrentActor, require
-from app.modules.platform.models import School
+from app.modules.access.actor import CurrentActor, not_during_support, require
+from app.modules.audit.writer import audit
+from app.modules.platform.models import Organisation, School
 from app.modules.platform.repository import SchoolRepository
 from app.modules.platform.schemas import SchoolOut
 
@@ -29,3 +32,36 @@ async def list_schools(
     return Page[SchoolOut](
         items=[SchoolOut.model_validate(r) for r in rows], next_cursor=next_cursor
     )
+
+
+class OrganisationSettingsIn(BaseModel):
+    allow_support_access: bool
+
+
+class OrganisationSettingsOut(BaseModel):
+    allow_support_access: bool
+
+
+@router.patch(
+    "/organisation",
+    response_model=OrganisationSettingsOut,
+    dependencies=[require("platform.organisation.manage")],
+)
+async def update_organisation(
+    body: OrganisationSettingsIn, actor: CurrentActor, db: TenantDB
+) -> OrganisationSettingsOut:
+    not_during_support(actor)
+    org = await db.get(Organisation, actor.org_id)
+    if org is None:
+        raise NotFound()
+    before = org.allow_support_access
+    org.allow_support_access = body.allow_support_access
+    await db.flush()
+    await audit(
+        db,
+        "platform.organisation.support_access_changed",
+        target_type="organisation",
+        target_id=org.id,
+        changes={"before": before, "after": org.allow_support_access},
+    )
+    return OrganisationSettingsOut(allow_support_access=org.allow_support_access)

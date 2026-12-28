@@ -20,6 +20,7 @@ class Organisation(IdMixin, TimestampMixin, ActorMixin, Base):
     status: Mapped[str] = mapped_column(String(20), default="active")
     default_language: Mapped[str] = mapped_column(String(10), default="en")
     timezone: Mapped[str] = mapped_column(String(40), default="Asia/Kolkata")
+    allow_support_access: Mapped[bool] = mapped_column(default=True)
 
 
 class School(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):

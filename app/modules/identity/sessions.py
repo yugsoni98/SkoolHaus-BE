@@ -80,7 +80,8 @@ async def _access(session: AsyncSession, account: UserAccount, sess: AuthSession
         perm_version=account.perm_version,
         impersonated_by=sess.impersonated_by,
         expires_at=sess.absolute_expires_at,
-        mfa_setup_only=await _mfa_setup_only(session, account),
+        # A support session has passed the operator's own authenticator check.
+        mfa_setup_only=False if sess.impersonated_by else await _mfa_setup_only(session, account),
     )
 
 

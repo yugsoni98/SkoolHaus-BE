@@ -41,6 +41,8 @@ class Actor:
         return school_id is None or self.scope_for(code).covers_school(school_id)
 
     def grantor(self) -> Grantor:
+        """For role and access changes, which are never allowed during support."""
+        not_during_support(self)
         return Grantor(self.account_id, self.org_id, self.perms)
 
     def tenant(self, request_id: str | None = None) -> TenantContext:
@@ -112,6 +114,7 @@ def require(*codes: str) -> Any:
             raise Forbidden(details={"missing": missing})
 
     _check.__classhive_guard__ = True  # type: ignore[attr-defined]
+    _check.__classhive_codes__ = codes  # type: ignore[attr-defined]
     return Depends(_check)
 
 

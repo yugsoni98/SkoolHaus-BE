@@ -30,7 +30,14 @@ class Settings(BaseSettings):
     otel_enabled: bool = False
     otel_exporter_otlp_endpoint: str = ""
     sentry_dsn: str = ""
-    enabled_modules: list[str] = ["system", "platform", "identity", "access", "audit"]
+    enabled_modules: list[str] = [
+        "system",
+        "platform",
+        "identity",
+        "access",
+        "audit",
+        "platform_ops",
+    ]
     celery_eager: bool = False
     # Identity (B1)
     argon2_time_cost: int = 3
@@ -42,6 +49,8 @@ class Settings(BaseSettings):
     jwt_previous_public_keys_pem: list[str] = []
     jwt_key_file: str = ".keys/jwt_ed25519.pem"
     jwt_issuer: str = "classhive"
+    operator_token_minutes: int = 30
+    platform_ops_ip_allowlist: list[str] = []  # CIDRs; required in production
     access_token_minutes: int = 15
     totp_encryption_key: str = ""
 
@@ -64,6 +73,8 @@ class Settings(BaseSettings):
                 raise ValueError("the fake OTP sender may only be used in local or test")
             if not self.log_json:
                 self.log_json = True
+        if self.app_env == "production" and not self.platform_ops_ip_allowlist:
+            raise ValueError("PLATFORM_OPS_IP_ALLOWLIST must list the support office networks")
         return self
 
 

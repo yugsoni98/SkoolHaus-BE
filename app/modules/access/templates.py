@@ -29,7 +29,7 @@ TEMPLATES: tuple[RoleTemplate, ...] = (
     RoleTemplate(
         "org_owner",
         {"en": "Organisation owner", "hi": "संस्था स्वामी"},
-        _ADMIN,
+        (*_ADMIN, "platform.organisation.manage"),
         mfa_required=True,
         system=True,
     ),

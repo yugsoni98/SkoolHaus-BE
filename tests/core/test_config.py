@@ -31,8 +31,19 @@ def test_json_logs_forced_when_deployed() -> None:
         log_json=False,
         jwt_private_key_pem="pem",
         otp_sender="disabled",
+        platform_ops_ip_allowlist=["203.0.113.0/24"],
     )
     assert s.log_json is True
+
+
+def test_support_network_list_required_in_production() -> None:
+    with pytest.raises(ValidationError, match="PLATFORM_OPS_IP_ALLOWLIST"):
+        Settings(
+            app_env="production",
+            secret_key="q" * 64,
+            jwt_private_key_pem="pem",
+            otp_sender="disabled",
+        )
 
 
 def test_signing_key_required_when_deployed() -> None:

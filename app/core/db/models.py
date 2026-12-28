@@ -8,6 +8,7 @@ def load_all_models() -> type[Base]:
     import app.core.modules.models
     import app.modules.access.models
     import app.modules.identity.models
-    import app.modules.platform.models  # noqa: F401
+    import app.modules.platform.models
+    import app.modules.platform_ops.models  # noqa: F401
 
     return Base
