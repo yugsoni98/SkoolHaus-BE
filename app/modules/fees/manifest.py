@@ -13,6 +13,10 @@ manifest = ModuleManifest(
         ("app.modules.fees.me_router:router", "/me"),
         ("app.modules.fees.webhook_router:router", "/fees/webhooks"),
     ),
+    unswitched_routers=(
+        "app.modules.fees.me_router:router",
+        "app.modules.fees.webhook_router:router",
+    ),
     permissions=(
         PermissionDef("fees.structure.read", "See fee heads and structures"),
         PermissionDef("fees.structure.manage", "Change fee heads and draft structures"),
@@ -28,5 +32,8 @@ manifest = ModuleManifest(
             "fees.concession.approve", "Approve or reject fee concessions", sensitive=True
         ),
         PermissionDef("fees.report.read", "Run fee reports"),
+        PermissionDef(
+            "fees.gateway.manage", "Save the school's payment gateway keys", sensitive=True
+        ),
     ),
 )

@@ -24,6 +24,7 @@ PUBLIC = frozenset(
         "/api/v1/public/admissions/{org_id}/{school_id}/cycles",
         "/api/v1/public/admissions/{org_id}/{school_id}/otp",
         "/api/v1/public/admissions/{org_id}/{school_id}/applications",
+        "/api/v1/fees/webhooks/{provider}/{org_id}",
     }
 )
 """Routes anyone may call. Each one does its own checks (ticket, cookie, rate limit)."""

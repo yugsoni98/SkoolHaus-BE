@@ -40,6 +40,9 @@ class ModuleManifest:
     depends_on: tuple[str, ...] = ()
     router: str | None = None  # "app.modules.fees.router:router", mounted at /api/v1/<key>
     extra_routers: tuple[tuple[str, str], ...] = ()  # (import path, prefix under /api/v1)
+    # Extra routers that answer without a current school, so the switch check is theirs:
+    # a guardian's own pages and a gateway's webhooks. Each route still checks the switch.
+    unswitched_routers: tuple[str, ...] = ()
     permissions: tuple[PermissionDef, ...] = ()
     settings_schema: type[BaseModel] | None = None
     menu: tuple[MenuItem, ...] = ()

@@ -2,13 +2,13 @@
 Every amount is whole paise."""
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import BigInteger, ForeignKey, Integer, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.db.base import ActorMixin, Base, IdMixin, SchoolScoped, TimestampMixin
+from app.core.db.base import ActorMixin, Base, IdMixin, OrgScoped, SchoolScoped, TimestampMixin
 
 Paise = BigInteger
 
@@ -192,3 +192,67 @@ class PaymentAllocation(IdMixin, TimestampMixin, SchoolScoped, Base):
     invoice_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("invoice.id"), index=True)
     student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("student.id"))
     amount: Mapped[int] = mapped_column(Paise)
+
+
+class GatewayAccount(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    """A school's own merchant account. Both secrets are stored encrypted."""
+
+    __tablename__ = "gateway_account"
+    __table_args__ = (UniqueConstraint("school_id", "provider"),)
+
+    provider: Mapped[str] = mapped_column(String(16))
+    key_id: Mapped[str] = mapped_column(String(80))
+    key_secret: Mapped[str]
+    webhook_secret: Mapped[str]
+    active: Mapped[bool] = mapped_column(default=True)
+
+
+class GatewayOrder(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "gateway_order"
+
+    student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("student.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(16))
+    provider_order_id: Mapped[str] = mapped_column(String(60), unique=True)
+    amount: Mapped[int] = mapped_column(Paise)
+    whole_family: Mapped[bool] = mapped_column(default=False)
+    status: Mapped[str] = mapped_column(String(12), default="created")  # created, paid, expired
+    payment_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("payment.id"), default=None)
+    expires_at: Mapped[datetime]
+
+
+class WebhookInbox(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):
+    __tablename__ = "webhook_inbox"
+    __table_args__ = (UniqueConstraint("org_id", "provider", "event_id"),)
+
+    provider: Mapped[str] = mapped_column(String(16))
+    event_id: Mapped[str] = mapped_column(String(80))
+    event: Mapped[str] = mapped_column(String(60))
+    payload: Mapped[dict[str, Any]]
+    status: Mapped[str] = mapped_column(String(20), default="received")
+    error: Mapped[str | None] = mapped_column(String(200), default=None)
+    processed_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class FeeRefund(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "fee_refund"
+
+    payment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("payment.id"), index=True)
+    amount: Mapped[int] = mapped_column(Paise)
+    reason: Mapped[str] = mapped_column(String(300))
+    method: Mapped[str] = mapped_column(String(12))
+    status: Mapped[str] = mapped_column(String(12))  # pending, done, failed
+    provider_refund_id: Mapped[str | None] = mapped_column(String(60), unique=True, default=None)
+
+
+class ReconIssue(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "recon_issue"
+
+    kind: Mapped[str] = mapped_column(String(30))
+    on_date: Mapped[date]
+    gateway_order_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("gateway_order.id"), default=None
+    )
+    payment_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("payment.id"), default=None)
+    detail: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+    resolved_at: Mapped[datetime | None] = mapped_column(default=None)
+    resolution: Mapped[str | None] = mapped_column(String(300), default=None)

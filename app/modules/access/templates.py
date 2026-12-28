@@ -207,8 +207,8 @@ ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
         "hr": ("people.staff.read", "people.staff.manage", "people.staff.read_checks"),
     },
     4: {
-        "org_owner": _B4_ALL,
-        "school_admin": _B4_ALL,
+        "org_owner": (*_B4_ALL, "fees.gateway.manage"),
+        "school_admin": (*_B4_ALL, "fees.gateway.manage"),
         "principal": _B4_ALL,
         "accountant": tuple(c for c in _B4_ALL if c != "fees.structure.approve"),
         "front_desk": ("fees.invoice.read", "fees.payment.collect"),

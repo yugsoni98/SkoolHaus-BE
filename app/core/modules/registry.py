@@ -104,6 +104,5 @@ class ModuleRegistry:
             mounts += list(m.extra_routers)
             for path, sub in mounts:
                 router: APIRouter = _import(path)
-                app.include_router(
-                    router, prefix=f"{prefix}{sub}", tags=[m.key], dependencies=dependencies
-                )
+                deps = [] if path in m.unswitched_routers else dependencies
+                app.include_router(router, prefix=f"{prefix}{sub}", tags=[m.key], dependencies=deps)

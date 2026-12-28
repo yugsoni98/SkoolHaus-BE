@@ -12,11 +12,13 @@ from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound, ValidationFailed
 from app.modules.academic.models import AcademicYear
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
-from app.modules.fees import concessions, invoices, ledger, payments, structures
+from app.modules.fees import concessions, invoices, ledger, online, payments, structures
 from app.modules.fees.models import (
     Concession,
     FeeHead,
+    FeeRefund,
     FeeStructure,
+    GatewayAccount,
     Invoice,
     InvoiceLine,
     Payment,
@@ -407,3 +409,95 @@ async def bounce(payment_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> di
     not_during_support(actor)
     pay = await _payment(db, actor, payment_id, P_R)
     return payments.payment_out(await payments.bounce(db, pay, actor.account_id))
+
+
+# Online payments and refunds ----------------------------------------------------------
+
+G_M = "fees.gateway.manage"
+
+
+class GatewayIn(BaseModel):
+    school_id: uuid.UUID
+    provider: Literal["razorpay", "fake"]
+    key_id: str = Field(min_length=4, max_length=80)
+    key_secret: str = Field(min_length=8, max_length=200)
+    webhook_secret: str = Field(min_length=8, max_length=200)
+
+
+class OnlineOrderIn(BaseModel):
+    student_id: uuid.UUID
+    amount: int | None = Field(default=None, gt=0, le=10**11)
+    whole_family: bool = False
+
+
+class RefundIn(BaseModel):
+    amount: int = Field(gt=0, le=10**11)
+    reason: str = Field(min_length=3, max_length=300)
+
+
+@router.put("/gateway-account", dependencies=[require(G_M)])
+async def save_gateway(body: GatewayIn, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    """The school's own merchant keys. They are stored encrypted and never shown again."""
+    not_during_support(actor)
+    _school(actor, G_M, body.school_id)
+    acc = await online.set_account(
+        db,
+        actor.org_id,
+        body.school_id,
+        body.provider,
+        body.key_id,
+        body.key_secret,
+        body.webhook_secret,
+        actor.account_id,
+    )
+    return {
+        **online.account_out(acc),
+        "webhook_path": f"/api/v1/fees/webhooks/{acc.provider}/{actor.org_id}",
+    }
+
+
+@router.get("/gateway-account", dependencies=[require(G_M)])
+async def show_gateway(
+    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    _school(actor, G_M, school_id)
+    rows = await db.execute(select(GatewayAccount).where(GatewayAccount.school_id == school_id))
+    return {"items": [online.account_out(a) for a in rows.scalars()]}
+
+
+@router.post("/online/orders", status_code=201, dependencies=[require(P_C)])
+async def staff_order(
+    body: OnlineOrderIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """An order for a parent to pay at checkout, made by the office."""
+    not_during_support(actor)
+    student = await visibility.get_visible(db, actor, P_C, body.student_id)
+    s = await fees_settings(request, db, actor, student.school_id)
+    return await online.start_order(
+        db, student, body.amount, body.whole_family, s, actor.account_id
+    )
+
+
+@router.post("/payments/{payment_id}/refund", status_code=201, dependencies=[require(P_R)])
+async def refund_payment(
+    payment_id: uuid.UUID, body: RefundIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    pay = await _payment(db, actor, payment_id, P_R)
+    return online.refund_out(
+        await online.refund(db, pay, body.amount, body.reason, actor.account_id)
+    )
+
+
+@router.get("/refunds", dependencies=[require(I_R)])
+async def list_refunds(
+    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    _school(actor, I_R, school_id)
+    rows = await db.execute(
+        select(FeeRefund)
+        .where(FeeRefund.school_id == school_id)
+        .order_by(FeeRefund.created_at.desc())
+        .limit(500)
+    )
+    return {"items": [online.refund_out(r) for r in rows.scalars()]}
