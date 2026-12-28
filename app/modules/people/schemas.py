@@ -219,7 +219,7 @@ class DocumentDecision(BaseModel):
 
 
 class ConsentIn(BaseModel):
-    purpose: Literal["apaar", "photo_public", "third_party_sharing", "marketing"]
+    purpose: Literal["apaar", "photo_public", "third_party_sharing", "marketing", "whatsapp"]
     given: bool
     method: Literal["paper", "app", "in_person"] = "in_person"
     guardian_id: uuid.UUID | None = None

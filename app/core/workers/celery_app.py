@@ -38,6 +38,12 @@ celery_app.conf.update(
         # 01:30 and 02:30 in India
         "fees-late-fees": {"task": "fees.late_fees", "schedule": crontab(hour=20, minute=0)},
         "fees-reconcile": {"task": "fees.reconcile", "schedule": crontab(hour=21, minute=0)},
+        "comms-jobs": {"task": "comms.jobs", "schedule": 300.0},
+        # 10:00 in India
+        "comms-fee-reminders": {
+            "task": "comms.fee_reminders",
+            "schedule": crontab(hour=4, minute=30),
+        },
     },
 )
 
@@ -144,3 +150,21 @@ def fees_reconcile() -> int:
 
     registry = ModuleRegistry(discover(settings.enabled_modules))
     return run_async(lambda sessions: nightly(sessions, registry))
+
+
+@celery_app.task(name="comms.jobs")  # type: ignore[untyped-decorator]
+def comms_jobs() -> int:
+    from app.core.modules.registry import ModuleRegistry, discover
+    from app.modules.comms.jobs import every_few_minutes
+
+    registry = ModuleRegistry(discover(settings.enabled_modules))
+    return run_async(lambda sessions: every_few_minutes(sessions, registry))
+
+
+@celery_app.task(name="comms.fee_reminders")  # type: ignore[untyped-decorator]
+def comms_fee_reminders() -> int:
+    from app.core.modules.registry import ModuleRegistry, discover
+    from app.modules.comms.events import fee_reminders_all
+
+    registry = ModuleRegistry(discover(settings.enabled_modules))
+    return run_async(lambda sessions: fee_reminders_all(sessions, registry))

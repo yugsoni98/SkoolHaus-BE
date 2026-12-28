@@ -26,6 +26,7 @@ PUBLIC = frozenset(
         "/api/v1/public/admissions/{org_id}/{school_id}/applications",
         "/api/v1/fees/webhooks/{provider}/{org_id}",
         "/api/v1/attendance/iclock/cdata",
+        "/api/v1/comms/webhooks/whatsapp/{org_id}",
         "/api/v1/attendance/iclock/getrequest",
     }
 )
