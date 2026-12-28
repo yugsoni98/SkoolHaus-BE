@@ -9,6 +9,7 @@ def load_all_models() -> type[Base]:
     import app.core.modules.models
     import app.modules.academic.models
     import app.modules.access.models
+    import app.modules.admissions.models
     import app.modules.identity.models
     import app.modules.people.models
     import app.modules.platform.models
