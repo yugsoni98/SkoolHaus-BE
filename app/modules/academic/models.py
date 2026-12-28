@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import ForeignKey, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.db.base import ActorMixin, Base, IdMixin, SchoolScoped, TimestampMixin
+from app.core.db.base import ActorMixin, Base, IdMixin, OrgScoped, SchoolScoped, TimestampMixin
 
 
 class AcademicYear(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
@@ -100,3 +100,49 @@ class Section(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     room: Mapped[str | None] = mapped_column(String(40), default=None)
     status: Mapped[str] = mapped_column(String(12), default="open")
     custom: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+
+
+class Subject(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):
+    __tablename__ = "subject"
+
+    school_id: Mapped[uuid.UUID | None] = mapped_column(default=None, index=True)
+    code: Mapped[str] = mapped_column(String(20))
+    board_code: Mapped[str | None] = mapped_column(String(20), default=None)
+    name: Mapped[dict[str, str]]
+    kind: Mapped[str] = mapped_column(String(16))  # scholastic, language, co_scholastic, ...
+    language_code: Mapped[str | None] = mapped_column(ForeignKey("language.code"), default=None)
+    indian_language: Mapped[bool] = mapped_column(default=False)
+    status: Mapped[str] = mapped_column(String(12), default="active")
+
+
+class SubjectGroup(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "subject_group"
+    __table_args__ = (UniqueConstraint("class_id", "key"),)
+
+    class_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("school_class.id", ondelete="CASCADE"), index=True
+    )
+    key: Mapped[str] = mapped_column(String(40))
+    name: Mapped[dict[str, str]]
+    min_choose: Mapped[int]
+    max_choose: Mapped[int]
+    weight_hint: Mapped[dict[str, Any] | None] = mapped_column(default=None)
+
+
+class ClassSubject(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "class_subject"
+    __table_args__ = (UniqueConstraint("class_id", "subject_id"),)
+
+    class_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("school_class.id", ondelete="CASCADE"), index=True
+    )
+    subject_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("subject.id"))
+    requirement: Mapped[str] = mapped_column(String(12))  # compulsory, elective
+    group_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("subject_group.id", ondelete="CASCADE"), default=None
+    )
+    language_slot: Mapped[str | None] = mapped_column(String(4), default=None)
+    periods_per_week: Mapped[int] = mapped_column(default=0)
+    assessed: Mapped[str] = mapped_column(String(8), default="marks")  # marks, grades, none
+    section_ids: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
+    stream_ids: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))

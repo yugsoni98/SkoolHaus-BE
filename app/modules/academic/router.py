@@ -10,9 +10,9 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
-from app.core.http.errors import Conflict, NotFound, ValidationFailed
-from app.modules.academic import calendar, structure, visibility, years
-from app.modules.academic.models import AcademicTerm, AcademicYear, House, Stream
+from app.core.http.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from app.modules.academic import calendar, structure, subjects, visibility, years
+from app.modules.academic.models import AcademicTerm, AcademicYear, House, SchoolClass, Stream
 from app.modules.academic.schemas import (
     ClassIn,
     ClassPatch,
@@ -23,10 +23,14 @@ from app.modules.academic.schemas import (
     HouseIn,
     ImportIn,
     NamedPatch,
+    PlanIn,
     PresetIn,
     SectionIn,
     SectionPatch,
     StreamIn,
+    SubjectIn,
+    SubjectPatch,
+    SubjectPresetIn,
     TermIn,
     TermOut,
     TermPatch,
@@ -601,3 +605,144 @@ async def patch_house(
 ) -> dict[str, object]:
     not_during_support(actor)
     return await _patch_named(db, actor, await db.get(House, house_id), body, "house")
+
+
+# Subjects and plans -------------------------------------------------------------------
+
+SUBJ_R, SUBJ_W = "academic.subject.read", "academic.subject.manage"
+
+
+@router.get("/subjects", dependencies=[require(SUBJ_R)])
+async def list_subjects(
+    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    check_school(actor, SUBJ_R, school_id)
+    return {
+        "items": [subjects.subject_out(s) for s in await subjects.school_subjects(db, school_id)]
+    }
+
+
+@router.post("/subjects", status_code=201, dependencies=[require(SUBJ_W)])
+async def add_subject(body: SubjectIn, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
+    not_during_support(actor)
+    if body.school_id is None:
+        if not actor.scope_for(SUBJ_W).org:
+            raise Forbidden(
+                "Shared subjects need organisation-wide access", code="access.scope_too_wide"
+            )
+    else:
+        check_school(actor, SUBJ_W, body.school_id)
+    row = await subjects.add_subject(
+        db, actor.org_id, body.school_id, body.model_dump(exclude={"school_id"}), actor.account_id
+    )
+    return subjects.subject_out(row)
+
+
+@router.patch("/subjects/{subject_id}", dependencies=[require(SUBJ_W)])
+async def patch_subject(
+    subject_id: uuid.UUID, body: SubjectPatch, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    not_during_support(actor)
+    row = await subjects.get_subject(db, subject_id)
+    if row.school_id is None:
+        if not actor.scope_for(SUBJ_W).org:
+            raise NotFound(code="academic.subject_not_found")
+    else:
+        check_school(actor, SUBJ_W, row.school_id)
+    diff = {}
+    for k, v in body.model_dump(exclude_unset=True).items():
+        if getattr(row, k) != v:
+            diff[k] = {"before": getattr(row, k), "after": v}
+            setattr(row, k, v)
+    await db.flush()
+    if diff:
+        await audit(
+            db, "academic.subject.changed", target_type="subject", target_id=row.id, changes=diff
+        )
+    return subjects.subject_out(row)
+
+
+@router.post("/subjects/preset", dependencies=[require(SUBJ_W)])
+async def subject_preset(
+    body: SubjectPresetIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    not_during_support(actor)
+    check_school(actor, SUBJ_W, body.school_id)
+    board = body.board or await years.school_board(db, body.school_id) or "state"
+    made = await subjects.preset_catalogue(
+        db, actor.org_id, body.school_id, board, actor.account_id
+    )
+    return {"created": made}
+
+
+async def _class(
+    db: TenantDB, actor: Actor, class_id: uuid.UUID, code: str
+) -> tuple[AcademicYear, SchoolClass]:
+    cls = await structure.get_class(db, class_id)
+    return await _year(db, actor, cls.year_id, code), cls
+
+
+@router.get("/classes/{class_id}/plan", dependencies=[require(SUBJ_R)])
+async def get_plan(class_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
+    _, cls = await _class(db, actor, class_id, SUBJ_R)
+    return await subjects.plan(db, cls)
+
+
+def _specs(body: PlanIn) -> tuple[list[subjects.GroupSpec], list[subjects.LineSpec]]:
+    groups = [
+        subjects.GroupSpec(g.key, g.name, g.min_choose, g.max_choose, g.weight_hint)
+        for g in body.groups
+    ]
+    lines = [subjects.LineSpec(**ln.model_dump()) for ln in body.lines]
+    return groups, lines
+
+
+@router.put("/classes/{class_id}/plan", dependencies=[require(SUBJ_W)])
+async def put_plan(
+    class_id: uuid.UUID, body: PlanIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    not_during_support(actor)
+    year, cls = await _class(db, actor, class_id, SUBJ_W)
+    groups, lines = _specs(body)
+    problems = await subjects.save_plan(
+        db,
+        year,
+        cls,
+        groups,
+        lines,
+        await _settings(request, db, actor, cls.school_id),
+        body.allow_problems,
+    )
+    return {**await subjects.plan(db, cls), "problems": problems}
+
+
+@router.get("/classes/{class_id}/plan/check", dependencies=[require(SUBJ_R)])
+async def check_plan(
+    class_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    _, cls = await _class(db, actor, class_id, SUBJ_R)
+    problems = await subjects.check_plan(
+        db, cls, await _settings(request, db, actor, cls.school_id)
+    )
+    return {"ok": not problems, "problems": problems}
+
+
+@router.post("/classes/{class_id}/plan/preset", dependencies=[require(SUBJ_W)])
+async def plan_preset(
+    class_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    not_during_support(actor)
+    year, cls = await _class(db, actor, class_id, SUBJ_W)
+    groups, lines = subjects.preset_plan(
+        cls.grade_level, await subjects.school_subjects(db, cls.school_id)
+    )
+    problems = await subjects.save_plan(
+        db,
+        year,
+        cls,
+        groups,
+        lines,
+        await _settings(request, db, actor, cls.school_id),
+        allow_problems=True,
+    )
+    return {**await subjects.plan(db, cls), "problems": problems}

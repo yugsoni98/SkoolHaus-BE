@@ -234,3 +234,66 @@ class HouseIn(BaseModel):
     @classmethod
     def _name(cls, v: dict[str, str]) -> dict[str, str]:
         return translatable(v)
+
+
+SubjectKind = Literal["scholastic", "language", "co_scholastic", "skill", "activity"]
+
+
+class SubjectIn(BaseModel):
+    school_id: uuid.UUID | None = None  # empty: shared by every school of the organisation
+    code: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9_-]+$")
+    board_code: str | None = Field(default=None, max_length=20)
+    name: dict[str, str]
+    kind: SubjectKind
+    language_code: str | None = Field(default=None, max_length=8)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: dict[str, str]) -> dict[str, str]:
+        return translatable(v)
+
+
+class SubjectPatch(BaseModel):
+    board_code: str | None = Field(default=None, max_length=20)
+    name: dict[str, str] | None = None
+    status: Literal["active", "retired"] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        return None if v is None else translatable(v)
+
+
+class SubjectPresetIn(BaseModel):
+    school_id: uuid.UUID
+    board: Literal["cbse", "cisce", "state"] | None = None
+
+
+class GroupIn(BaseModel):
+    key: str = Field(min_length=1, max_length=40, pattern=r"^[a-z0-9-]+$")
+    name: dict[str, str]
+    min_choose: int = Field(ge=0, le=20)
+    max_choose: int = Field(ge=0, le=20)
+    weight_hint: dict[str, object] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: dict[str, str]) -> dict[str, str]:
+        return translatable(v)
+
+
+class LineIn(BaseModel):
+    subject_id: uuid.UUID
+    requirement: Literal["compulsory", "elective"] = "compulsory"
+    group_key: str | None = None
+    language_slot: Literal["R1", "R2", "R3"] | None = None
+    periods_per_week: int = Field(0, ge=0, le=20)
+    assessed: Literal["marks", "grades", "none"] = "marks"
+    section_ids: list[uuid.UUID] = []
+    stream_ids: list[uuid.UUID] = []
+
+
+class PlanIn(BaseModel):
+    groups: list[GroupIn] = Field(default_factory=list, max_length=20)
+    lines: list[LineIn] = Field(default_factory=list, max_length=40)
+    allow_problems: bool = False
