@@ -4,15 +4,18 @@ import uuid
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 
 from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound
 from app.modules.academic.models import AcademicYear, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
-from app.modules.attendance import sheet
+from app.modules.attendance import leave, sheet, summary
+from app.modules.attendance.models import LeaveRequest
 from app.modules.attendance.settings import AttendanceSettings
+from app.modules.people.models import Enrolment, Student
+from app.modules.people.students import current_enrolment
 from app.modules.platform import settings_store
 
 router = APIRouter()
@@ -109,3 +112,177 @@ async def put_sheet(
         actor.account_id,
         can_edit_late(actor, section),
     )
+
+
+# Leave ----------------------------------------------------------------------------------
+
+
+class LeaveIn(BaseModel):
+    student_id: uuid.UUID
+    from_date: date
+    to_date: date
+    kind: str = Field(pattern="^(medical|family|bereavement|sports|other)$")
+    reason: str = Field(min_length=3, max_length=500)
+    document_id: uuid.UUID | None = None
+
+
+class LeaveDecideIn(BaseModel):
+    approve: bool
+    note: str | None = Field(default=None, max_length=300)
+
+
+async def _pupil_section(db: TenantDB, actor: Actor, student_id: uuid.UUID, code: str) -> Student:
+    student = await db.get(Student, student_id)
+    enrolment = await current_enrolment(db, student_id) if student else None
+    if (
+        student is None
+        or enrolment is None
+        or not actor.scope_for(code).covers_section(student.school_id, enrolment.section_id)
+    ):
+        raise NotFound(code="record.not_found")
+    return student
+
+
+@router.post("/leave", status_code=201, dependencies=[require(LEAVE)])
+async def office_leave(body: LeaveIn, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    """A leave letter the office or class teacher received."""
+    not_during_support(actor)
+    student = await _pupil_section(db, actor, body.student_id, LEAVE)
+    row = await leave.ask(
+        db,
+        student,
+        body.from_date,
+        body.to_date,
+        body.kind,
+        body.reason,
+        body.document_id,
+        actor.account_id,
+        sheet.today(),
+    )
+    return leave.leave_out(row)
+
+
+@router.get("/leave", dependencies=[require(READ)])
+async def list_leave(
+    actor: CurrentActor,
+    db: TenantDB,
+    section_id: uuid.UUID | None = None,
+    status: str | None = "pending",
+) -> dict[str, object]:
+    from sqlalchemy import select
+
+    stmt = select(LeaveRequest).where(LeaveRequest.student_id.is_not(None))
+    if section_id is not None:
+        await _section(db, actor, section_id, READ)
+        stmt = stmt.where(
+            LeaveRequest.student_id.in_(
+                select(Enrolment.student_id).where(Enrolment.section_id == section_id)
+            )
+        )
+    if status:
+        stmt = stmt.where(LeaveRequest.status == status)
+    rows = (await db.execute(stmt.order_by(LeaveRequest.from_date).limit(500))).scalars().all()
+    out = []
+    for r in rows:
+        try:
+            assert r.student_id is not None
+            await _pupil_section(db, actor, r.student_id, READ)
+        except NotFound:
+            continue
+        out.append(leave.leave_out(r))
+    return {"items": out}
+
+
+@router.post("/leave/{leave_id}/decide", dependencies=[require(LEAVE)])
+async def decide_leave(
+    leave_id: uuid.UUID, body: LeaveDecideIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    row = await db.get(LeaveRequest, leave_id)
+    if row is None or row.student_id is None:
+        raise NotFound(code="record.not_found")
+    await _pupil_section(db, actor, row.student_id, LEAVE)
+    return leave.leave_out(await leave.decide(db, row, body.approve, body.note, actor.account_id))
+
+
+# Summaries and reports ----------------------------------------------------------------
+
+
+@router.get("/students/{student_id}/summary", dependencies=[require(READ)])
+async def student_summary(
+    student_id: uuid.UUID,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    as_of: date | None = None,
+) -> dict[str, Any]:
+    student = await _pupil_section(db, actor, student_id, READ)
+    enrolment = await current_enrolment(db, student.id)
+    assert enrolment is not None
+    year = await db.get(AcademicYear, enrolment.year_id)
+    assert year is not None
+    s = await att_settings(request, db, actor, student.school_id)
+    day = as_of or sheet.today()
+    t = (await summary.tallies(db, year, day, s, [student.id])).get(student.id, summary.Tally())
+    return {
+        "student_id": str(student.id),
+        "year_id": str(year.id),
+        "as_of": day.isoformat(),
+        **t.out(s),
+    }
+
+
+@router.get("/reports/shortage", dependencies=[require(REPORT)])
+async def shortage(
+    year_id: uuid.UUID,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    as_of: date | None = None,
+) -> Response:
+    """Pupils under the board's minimum, as of a day (CBSE counts to 1 January)."""
+    year = await db.get(AcademicYear, year_id)
+    if year is None:
+        raise NotFound(code="record.not_found")
+    scope = actor.scope_for(REPORT)
+    only: list[uuid.UUID] | None = None
+    if not scope.covers_school(year.school_id):
+        if year.school_id not in scope.section_schools:
+            raise NotFound(code="record.not_found")
+        from sqlalchemy import select
+
+        only = list(
+            (
+                await db.execute(
+                    select(Enrolment.student_id).where(
+                        Enrolment.year_id == year.id, Enrolment.section_id.in_(scope.sections)
+                    )
+                )
+            ).scalars()
+        )
+    s = await att_settings(request, db, actor, year.school_id)
+    day = as_of or sheet.today()
+    body, _ = await summary.shortage_csv(db, year, day, s, only)
+    return Response(
+        body.encode("utf-8-sig"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="attendance-shortage-{day}.csv"'},
+    )
+
+
+@router.post("/years/{year_id}/udise-days", dependencies=[require(REPORT)])
+async def udise_days(
+    year_id: uuid.UUID,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    as_of: date | None = None,
+) -> dict[str, Any]:
+    """Fills days attended on each enrolment for the UDISE+ export."""
+    not_during_support(actor)
+    year = await db.get(AcademicYear, year_id)
+    if year is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, REPORT, year.school_id)
+    s = await att_settings(request, db, actor, year.school_id)
+    return {"students": await summary.fill_udise_days(db, year, s, as_of or sheet.today())}
