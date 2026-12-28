@@ -47,3 +47,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# Local uploads / misc
+uploads/

@@ -1,0 +1,34 @@
+import pytest
+from pydantic import ValidationError
+
+from app.core.config import Settings
+
+
+def test_local_defaults_are_accepted() -> None:
+    assert Settings(app_env="local").app_env == "local"
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_placeholder_secret_refused_when_deployed(env: str) -> None:
+    with pytest.raises(ValidationError, match="SECRET_KEY"):
+        Settings(app_env=env, secret_key="change_me_in_production")
+
+
+def test_short_secret_refused_when_deployed() -> None:
+    with pytest.raises(ValidationError, match="SECRET_KEY"):
+        Settings(app_env="production", secret_key="short")
+
+
+def test_wildcard_cors_with_credentials_refused() -> None:
+    with pytest.raises(ValidationError, match="CORS"):
+        Settings(cors_origins=["*"], cors_allow_credentials=True)
+
+
+def test_dev_tenant_header_refused_when_deployed() -> None:
+    with pytest.raises(ValidationError, match="DEV_TENANT_HEADER"):
+        Settings(app_env="staging", secret_key="x" * 64, dev_tenant_header=True)
+
+
+def test_json_logs_forced_when_deployed() -> None:
+    s = Settings(app_env="production", secret_key="q" * 64, log_json=False, dev_tenant_header=False)
+    assert s.log_json is True

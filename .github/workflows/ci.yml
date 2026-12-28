@@ -1,0 +1,45 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+    env:
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - name: Lint and types
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy app
+      - name: Create test database and roles
+        run: |
+          psql -h localhost -U postgres -c "CREATE DATABASE classhive_test"
+          sed 's/ALTER DATABASE classhive /ALTER DATABASE classhive_test /; s/\\connect classhive/\\connect classhive_test/' \
+            docker/postgres-init.sql | psql -h localhost -U postgres -d postgres
+      - name: Tests (includes migration round trip and isolation)
+        run: uv run pytest --cov --cov-fail-under=85
+      - name: Dependency audit
+        run: uv run pip-audit --strict --progress-spinner off
+      - name: Build image
+        run: docker build -f docker/Dockerfile .

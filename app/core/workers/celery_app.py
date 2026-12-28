@@ -1,0 +1,98 @@
+"""Celery app: four queues, JSON only, late acks, retries with backoff, dead letters."""
+
+import asyncio
+import uuid
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from celery import Celery
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from app.core.config import get_settings
+from app.core.events import outbox
+from app.core.events.handlers import QUEUES
+
+settings = get_settings()
+
+celery_app = Celery("classhive", broker=settings.celery_broker_url)
+celery_app.conf.update(
+    task_serializer="json",
+    accept_content=["json"],
+    result_backend=None,
+    task_acks_late=True,
+    worker_prefetch_multiplier=1,
+    task_default_queue="default",
+    task_queues={q: {"exchange": q, "routing_key": q} for q in QUEUES},
+    task_time_limit=300,
+    task_soft_time_limit=240,
+    timezone="UTC",
+    enable_utc=True,
+    task_always_eager=settings.celery_eager,
+    beat_schedule={
+        "dispatch-outbox": {"task": "core.dispatch_outbox", "schedule": 2.0},
+    },
+)
+
+
+def run_async[T](fn: Callable[[async_sessionmaker[AsyncSession]], Awaitable[T]]) -> T:
+    """Each task gets its own loop and a pool-less engine, so no connection crosses loops."""
+
+    async def _main() -> T:
+        engine = create_async_engine(settings.database_url, poolclass=NullPool)
+        try:
+            return await fn(async_sessionmaker(engine, expire_on_commit=False))
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(_main())
+
+
+def send_to_queue(handler_name: str, event_id: uuid.UUID, queue: str) -> None:
+    run_handler.apply_async(args=[handler_name, str(event_id)], queue=queue)
+
+
+def _collect_then_send(
+    work: Callable[[async_sessionmaker[AsyncSession], outbox.Sender], Awaitable[int]],
+) -> int:
+    """Run the claim in its own loop, and only queue tasks after its transaction commits."""
+    pending: list[tuple[str, uuid.UUID, str]] = []
+    count = run_async(lambda s: work(s, lambda h, e, q: pending.append((h, e, q))))
+    for handler_name, event_id, queue in pending:
+        send_to_queue(handler_name, event_id, queue)
+    return count
+
+
+@celery_app.task(name="core.dispatch_outbox")  # type: ignore[untyped-decorator]
+def dispatch_outbox() -> int:
+    _load_handlers()
+    return _collect_then_send(outbox.dispatch_once)
+
+
+@celery_app.task(  # type: ignore[untyped-decorator]
+    name="core.run_handler", bind=True, max_retries=len(outbox.BACKOFF_SECONDS)
+)
+def run_handler(self: Any, handler_name: str, event_id: str) -> bool:
+    _load_handlers()
+    eid = uuid.UUID(event_id)
+    try:
+        return run_async(lambda s: outbox.process_event(s, handler_name, eid))
+    except Exception as exc:
+        delay = outbox.next_retry_delay(self.request.retries)
+        if delay is None:
+            message = f"{type(exc).__name__}: {exc}"
+            run_async(lambda s: outbox.record_dead_letter(s, handler_name, eid, message))
+            return False
+        raise self.retry(exc=exc, countdown=delay.total_seconds()) from exc
+
+
+@celery_app.task(name="core.replay_dead_letters")  # type: ignore[untyped-decorator]
+def replay_dead_letters() -> int:
+    _load_handlers()
+    return _collect_then_send(outbox.replay_dead_letters)
+
+
+def _load_handlers() -> None:
+    from app.core.modules.registry import ModuleRegistry, discover
+
+    ModuleRegistry(discover(settings.enabled_modules)).load_handlers()
