@@ -10,6 +10,7 @@ class RoleTemplate:
     codes: tuple[str, ...]
     mfa_required: bool = False
     system: bool = False
+    since: int = 1  # the template version that added it; older organisations get it then
 
 
 _ADMIN = (
@@ -65,6 +66,19 @@ TEMPLATES: tuple[RoleTemplate, ...] = (
         {"en": "Front desk", "hi": "स्वागत कक्ष"},
         ("platform.school.read", "identity.account.read"),
     ),
+    RoleTemplate(
+        "admission_officer",
+        {"en": "Admission officer", "hi": "प्रवेश अधिकारी"},
+        ("platform.school.read",),
+        since=3,
+    ),
+    RoleTemplate(
+        "hr",
+        {"en": "HR", "hi": "मानव संसाधन"},
+        ("platform.school.read", "identity.account.read"),
+        mfa_required=True,
+        since=3,
+    ),
     RoleTemplate("guardian", {"en": "Parent or guardian", "hi": "अभिभावक"}, ()),
     RoleTemplate("student", {"en": "Student", "hi": "विद्यार्थी"}, ()),
 )
@@ -95,6 +109,28 @@ _B2_ALL = (
     "academic.assignment.read",
     "academic.assignment.manage",
 )
+_B3_ALL = (
+    "people.student.read",
+    "people.student.manage",
+    "people.student.read_health",
+    "people.student.read_identity",
+    "people.student.read_social",
+    "people.student.promote",
+    "people.guardian.read",
+    "people.guardian.manage",
+    "people.staff.read",
+    "people.staff.manage",
+    "people.staff.read_checks",
+    "people.document.read",
+    "people.document.verify",
+    "people.tc.issue",
+    "people.import",
+    "people.export",
+    "admissions.application.read",
+    "admissions.application.manage",
+    "admissions.decide",
+)
+
 ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
     2: {
         "org_owner": _B2_ALL,
@@ -115,6 +151,47 @@ ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
         "front_desk": ("academic.year.read", "academic.calendar.read", "academic.structure.read"),
         "guardian": ("academic.calendar.read",),
         "student": ("academic.calendar.read",),
+    },
+    3: {
+        "org_owner": _B3_ALL,
+        "school_admin": _B3_ALL,
+        "principal": tuple(c for c in _B3_ALL if c != "people.student.read_identity"),
+        "accountant": (
+            "people.student.read",
+            "people.guardian.read",
+            "people.student.read_social",
+            "people.tc.issue",
+        ),
+        "class_teacher": (
+            "people.student.read",
+            "people.student.read_health",
+            "people.guardian.read",
+        ),
+        "subject_teacher": ("people.student.read",),
+        "front_desk": (
+            "people.student.read",
+            "people.guardian.read",
+            "people.document.read",
+            "admissions.application.read",
+            "admissions.application.manage",
+        ),
+        "guardian": ("people.student.read", "people.guardian.read"),
+        "student": ("people.student.read",),
+        "admission_officer": (
+            "academic.year.read",
+            "academic.structure.read",
+            "academic.calendar.read",
+            "people.student.read",
+            "people.student.manage",
+            "people.guardian.read",
+            "people.guardian.manage",
+            "people.document.read",
+            "people.document.verify",
+            "admissions.application.read",
+            "admissions.application.manage",
+            "admissions.decide",
+        ),
+        "hr": ("people.staff.read", "people.staff.manage", "people.staff.read_checks"),
     },
 }
 CURRENT_VERSION = max(ADDITIONS, default=1)

@@ -93,10 +93,14 @@ def _check_can_grant_codes(grantor: Grantor, codes: set[str]) -> None:
         raise Forbidden("You can only give permissions you hold", details={"missing": missing})
 
 
-async def seed_templates(session: AsyncSession, org_id: uuid.UUID) -> dict[str, Role]:
+async def seed_templates(
+    session: AsyncSession, org_id: uuid.UUID, only: set[str] | None = None
+) -> dict[str, Role]:
     known = await _known_codes(session)
     roles: dict[str, Role] = {}
     for t in TEMPLATES:
+        if only is not None and t.key not in only:
+            continue
         role = Role(
             id=uuid7(),
             org_id=org_id,
@@ -334,6 +338,16 @@ async def upgrade_templates(session: AsyncSession) -> int:
             .scalars()
             .all()
         )
+        present = set(
+            (await session.execute(select(Role.template_key).where(Role.template_key.is_not(None))))
+            .scalars()
+            .all()
+        )
+        oldest = min((r.template_version for r in roles), default=CURRENT_VERSION)
+        missing = {t.key for t in TEMPLATES if t.since > oldest and t.key not in present}
+        if missing:  # templates added after this organisation was set up
+            await seed_templates(session, org_id, missing)
+            changed += len(missing)
         for role in roles:
             if role.template_key not in {t.key for t in TEMPLATES}:
                 continue

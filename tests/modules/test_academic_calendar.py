@@ -154,9 +154,11 @@ async def test_calendar_access_and_speed(client: AsyncClient) -> None:
             title={"en": f"Event {m}"},
         )
     guardian = bearer(await token_for(setup.org_id, await make_member(setup, "guardian", "self")))
+    # Since B3 a guardian reads only the calendars of their children's schools; this one has
+    # no child here yet.
     assert (
         await client.get(f"{CAL}/days", headers=guardian, params={"year_id": y})
-    ).status_code == 200
+    ).status_code == 404
     assert (
         await client.post(
             f"{CAL}/entries",

@@ -58,7 +58,7 @@ from app.modules.academic.schemas import (
     YearOut,
     YearPatch,
 )
-from app.modules.academic.scope import check_school
+from app.modules.academic.scope import check_school, own_schools
 from app.modules.academic.settings import AcademicSettings
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require, self_only
 from app.modules.audit.writer import audit
@@ -220,12 +220,15 @@ async def delete_term(
 # Calendar -----------------------------------------------------------------------------
 
 
-def _calendar_read(actor: Actor, school_id: uuid.UUID) -> None:
-    """Calendar holidays are readable by guardians and students (own scope) for now; B3
-    narrows that to the schools of their own children."""
+async def _calendar_read(db: TenantDB, actor: Actor, school_id: uuid.UUID) -> None:
+    """Staff read their schools' calendars; guardians and students (own scope) only the
+    schools their own records are in."""
     scope = actor.scope_for("academic.calendar.read")
-    if not (scope.covers_school(school_id) or scope.own):
-        raise NotFound(code="record.not_found")
+    if scope.touches_school(school_id):
+        return
+    if scope.own and school_id in await own_schools(db, actor.account_id):
+        return
+    raise NotFound(code="record.not_found")
 
 
 @router.get(
@@ -237,7 +240,7 @@ async def list_entries(
     year_id: uuid.UUID, actor: CurrentActor, db: TenantDB, kind: str | None = None
 ) -> list[EntryOut]:
     year = await years.get_year(db, year_id)
-    _calendar_read(actor, year.school_id)
+    await _calendar_read(db, actor, year.school_id)
     rows = await calendar.entries_between(db, year.id, year.start_date, year.end_date)
     return [EntryOut.model_validate(e) for e in rows if kind is None or e.kind == kind]
 
@@ -333,7 +336,7 @@ async def calendar_days(
     section_id: uuid.UUID | None = None,
 ) -> dict[str, object]:
     year = await years.get_year(db, year_id)
-    _calendar_read(actor, year.school_id)
+    await _calendar_read(db, actor, year.school_id)
     target = await calendar.target_for(db, class_id, section_id)
     items = await calendar.days(db, year, start or year.start_date, end or year.end_date, target)
     return {"items": items, "working_days": sum(1 for d in items if d["working"])}

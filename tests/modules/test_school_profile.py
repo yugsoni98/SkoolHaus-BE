@@ -6,6 +6,7 @@ from app.core.db.session import unit_of_work
 from app.core.db.tenant import apply_tenant
 from app.modules.access.models import Role, RolePermission
 from app.modules.access.service import upgrade_templates
+from app.modules.access.templates import CURRENT_VERSION
 from app.modules.platform.profile import contrast, text_colour_for
 from tests.access_helpers import make_member, make_org_setup
 from tests.identity_helpers import bearer, token_for
@@ -134,7 +135,7 @@ async def test_old_template_roles_get_new_codes_once() -> None:
         role = await db.get(Role, role_id)
         assert role is not None
     assert "audit.event.read" not in codes
-    assert role.template_version == 2
+    assert role.template_version == CURRENT_VERSION
     assert "academic.year.read" in codes  # the B2 code came back
     assert "academic.assignment.manage" in codes
     async with unit_of_work() as db:

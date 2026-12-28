@@ -57,3 +57,4 @@ uploads/
 # Local service data
 dump.rdb
 celerybeat-schedule.db
+.files/

@@ -5,6 +5,7 @@ from app.core.db.tenant import TenantContext, apply_tenant, tenant_scope
 from app.core.http.errors import Conflict, Forbidden, ValidationFailed
 from app.modules.access import permissions, service
 from app.modules.access.models import RoleAssignment
+from app.modules.access.templates import TEMPLATES
 from tests.access_helpers import (
     get_account,
     grantor_for,
@@ -28,7 +29,7 @@ async def test_bootstrap_owner_is_invited_requires_mfa_and_holds_admin_codes() -
     g = await grantor_for(setup, setup.owner_id)
     assert g.perms.scope("access.assignment.manage").org
     assert "org_owner" in g.perms.templates
-    assert len(setup.roles) == 9
+    assert len(setup.roles) == len(TEMPLATES)
 
 
 async def test_school_admin_cannot_reach_other_school() -> None:

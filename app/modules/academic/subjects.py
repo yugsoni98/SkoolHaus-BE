@@ -203,6 +203,7 @@ async def plan(db: AsyncSession, cls: SchoolClass) -> dict[str, Any]:
         ],
         "lines": [
             {
+                "id": str(c.id),
                 "subject_id": str(c.subject_id),
                 "requirement": c.requirement,
                 "group_key": keys.get(c.group_id) if c.group_id else None,

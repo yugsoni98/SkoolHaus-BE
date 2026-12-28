@@ -5,10 +5,13 @@ from app.core.db.base import Base
 
 def load_all_models() -> type[Base]:
     import app.core.events.models
+    import app.core.files.models
     import app.core.modules.models
     import app.modules.academic.models
     import app.modules.access.models
+    import app.modules.admissions.models
     import app.modules.identity.models
+    import app.modules.people.models
     import app.modules.platform.models
     import app.modules.platform_ops.models  # noqa: F401
 
