@@ -1,32 +1,25 @@
-from sqlalchemy import Column, Integer, String, DateTime
-import datetime
-import secrets
-from course.db import Base
+"""
+Course module models.
+"""
 
-class Course(Base):
+from sqlalchemy import Column, Integer, String
+from core.database import Base
+from core.base_models import AcademicMixin
+
+
+class Course(AcademicMixin, Base):
+    """A class/grade within an academic year (e.g. Class 10, Grade A)."""
     __tablename__ = "course"
 
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String, nullable=False)
-    created_at = Column(DateTime, default=datetime.datetime.now)
-    updated_at = Column(DateTime, default=datetime.datetime.now, onupdate=datetime.datetime.now)
-    created_by = Column(Integer, nullable=False)
-    updated_by = Column(Integer, nullable=False)
-    institute_id = Column(Integer, nullable=False)
-    status = Column(Integer, default=1)
-    academic_year = Column(Integer, nullable=False)
+    name = Column(String(255), nullable=False)
 
-class Section(Base):
+
+class Section(AcademicMixin, Base):
+    """A section/division within a course (e.g. Section A, Section B)."""
     __tablename__ = "section"
 
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String, nullable=False)
-    created_at = Column(DateTime, default=datetime.datetime.now)
-    updated_at = Column(DateTime, default=datetime.datetime.now, onupdate=datetime.datetime.now)
-    created_by = Column(Integer, nullable=False)
-    updated_by = Column(Integer, nullable=False)
-    institute_id = Column(Integer, nullable=False)
-    status = Column(Integer, default=1)
-    academic_year = Column(Integer, nullable=False)
-    capacity = Column(Integer, nullable=False)
+    name = Column(String(255), nullable=False)
     course_id = Column(Integer, nullable=False)
+    capacity = Column(Integer, nullable=False)

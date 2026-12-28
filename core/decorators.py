@@ -1,68 +1,63 @@
 from functools import wraps
-from fastapi import Request, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from auth.db import get_db
-from auth.models import LoginInfo
-from sqlalchemy.orm import Session
-from users.models import Users
 import inspect
+from fastapi import Request
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-
-# def authenticate_request(func):
-#     @wraps(func)
-#     async def wrapper(*args, **kwargs):
-#         request: Request = kwargs.get("request") or next((a for a in args if isinstance(a, Request)), None)
-#         if not request:
-#             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Request object missing")
-
-#         db: Session = next(get_db())  # Manually get DB session
-
-#         auth_header = request.headers.get("Authorization")
-
-#          # Check if the Authorization header is present and starts with "Bearer "
-#         if not auth_header:
-#             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or invalid Authorization header")
-
-#         token = auth_header.replace("Bearer ", "").strip().strip('"')
-
-#         login_info = db.query(LoginInfo).filter(LoginInfo.token == token, LoginInfo.is_active == 1).first()
-#         if not login_info:
-#             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
-
-#         current_user = db.query(Users).filter(Users.id == login_info.user_id).first()
-#         kwargs["current_user"] = current_user
-#         return await func(*args, **kwargs)
-
-#     return wrapper
+from core.exceptions import UnauthorizedException
+from core.database import get_db
+from core.utils import decode_access_token
 
 security = HTTPBearer()
 
+
 def authenticate_request(func):
+    """
+    Decorator that validates a JWT Bearer token and injects `current_user`
+    into the route handler's kwargs.
+
+    Flow:
+        1. Extract Bearer token from Authorization header.
+        2. Decode & verify JWT (no DB hit).
+        3. Query Users table once to get the full user object.
+        4. Inject as `current_user=<Users instance>` kwarg.
+    """
+
     @wraps(func)
     async def wrapper(*args, **kwargs):
-        request: Request = kwargs.get("request") or next((a for a in args if isinstance(a, Request)), None)
+        request: Request = kwargs.get("request") or next(
+            (a for a in args if isinstance(a, Request)), None
+        )
         if not request:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Request object missing")
+            raise UnauthorizedException("Request object missing")
 
-        # Pull credentials from FastAPI's HTTPBearer
+        # Extract token from Authorization header
         credentials: HTTPAuthorizationCredentials = await security(request)
         if not credentials:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or invalid Authorization header")
+            raise UnauthorizedException("Missing or invalid Authorization header")
 
         token = credentials.credentials
 
-        db: Session = next(get_db())  # manually get DB session
+        # Verify JWT — no DB required
+        payload = decode_access_token(token)
+        if not payload:
+            raise UnauthorizedException("Invalid or expired token")
 
-        login_info = db.query(LoginInfo).filter(
-            LoginInfo.token == token,
-            LoginInfo.is_active == 1
-        ).first()
+        user_id: int = payload.get("sub")
+        if not user_id:
+            raise UnauthorizedException("Invalid token payload")
 
-        if not login_info:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+        # Single DB query per request to fetch the full user
+        db = next(get_db())
+        try:
+            from users.models import Users  # local import to avoid circular deps
+            current_user = db.query(Users).filter(Users.id == int(user_id), Users.status == 1).first()
+            if not current_user:
+                raise UnauthorizedException("User not found or inactive")
+        finally:
+            db.close()
 
-        current_user = db.query(Users).filter(Users.id == login_info.user_id).first()
         kwargs["current_user"] = current_user
+
         if inspect.iscoroutinefunction(func):
             return await func(*args, **kwargs)
         else:

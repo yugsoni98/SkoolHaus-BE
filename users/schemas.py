@@ -31,6 +31,7 @@ class UserSchema(BaseModel):
     blood_group: str | None = None
     caste: str | None = None
     religion: str | None = None
+    academic_year: int | None = None
 
 
     model_config = {

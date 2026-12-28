@@ -10,5 +10,6 @@ class SubjectCourseSchema(BaseModel):
 
 class AddSubjectSchema(BaseModel):
     name: str
+    code: str
     subject_type: int       #0 mandatory theory, 1 mandatory practical, 2 optional theory, 3 optional practical
     course: list[SubjectCourseSchema]

@@ -23,8 +23,7 @@ class CourseListResponse(BaseModel):
     total: int
     courses: List[CourseResponseSchema]
 
-    class Config:
-        orm_mode = True
+    model_config = {"from_attributes": True}
 
 class CourseDropDownSchema(BaseModel):
     id: int
@@ -66,5 +65,20 @@ class SectionListResponse(BaseModel):
     total: int
     sections: List[SectionSchema]
 
-    class Config:
-        orm_mode = True
+    model_config = {"from_attributes": True}
+
+class SectionDropDownReqSchema(BaseModel):
+    course_ids: Optional[List[int]] = None
+
+class SectionDropDownSchema(BaseModel):
+    id: int
+    name: str
+
+class SectionDropDownResponseSchema(BaseModel):
+    course_id: int
+    course_name: str
+    sections: List[SectionDropDownSchema]
+
+class SectionDropDownFinalResponseSchema(BaseModel):
+    message: str
+    all_sections: List[SectionDropDownResponseSchema]
