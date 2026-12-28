@@ -8,6 +8,7 @@ manifest = ModuleManifest(
     kind="core",
     depends_on=("platform", "access", "audit"),
     settings_schema=AcademicSettings,
+    router="app.modules.academic.router:router",
     permissions=(
         PermissionDef("academic.year.read", "See academic years and terms"),
         PermissionDef("academic.year.manage", "Create, change, roll over and activate years"),
