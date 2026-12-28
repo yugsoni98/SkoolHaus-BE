@@ -12,6 +12,7 @@ def load_all_models() -> type[Base]:
     import app.modules.admissions.models
     import app.modules.attendance.models
     import app.modules.comms.models
+    import app.modules.exams.models
     import app.modules.fees.models
     import app.modules.identity.models
     import app.modules.people.models

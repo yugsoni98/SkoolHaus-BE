@@ -166,6 +166,15 @@ _B6_ALL = (
 
 _B8_ALL = ("timetable.read", "timetable.manage", "timetable.publish", "timetable.substitute")
 
+_B9_ALL = (
+    "exams.read",
+    "exams.plan.manage",
+    "exams.marks.enter",
+    "exams.marks.approve",
+    "exams.results.publish",
+    "exams.hpc.enter",
+)
+
 ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
     2: {
         "org_owner": _B2_ALL,
@@ -268,6 +277,20 @@ ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
         "class_teacher": ("timetable.read",),
         "subject_teacher": ("timetable.read",),
         "front_desk": ("timetable.read",),
+    },
+    8: {
+        "org_owner": _B9_ALL,
+        "school_admin": _B9_ALL,
+        "principal": _B9_ALL,
+        "class_teacher": (
+            "exams.read",
+            "exams.marks.enter",
+            "exams.marks.approve",
+            "exams.hpc.enter",
+        ),
+        "subject_teacher": ("exams.read", "exams.marks.enter", "exams.hpc.enter"),
+        "guardian": ("exams.read",),
+        "student": ("exams.read",),
     },
 }
 CURRENT_VERSION = max(ADDITIONS, default=1)
