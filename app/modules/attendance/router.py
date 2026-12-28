@@ -1,7 +1,7 @@
 """/api/v1/attendance: registers, leave, summaries, reports, staff days and devices."""
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
@@ -11,7 +11,7 @@ from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound
 from app.modules.academic.models import AcademicYear, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
-from app.modules.attendance import leave, sheet, summary
+from app.modules.attendance import leave, sheet, summary, sync
 from app.modules.attendance.models import LeaveRequest
 from app.modules.attendance.settings import AttendanceSettings
 from app.modules.people.models import Enrolment, Student
@@ -286,3 +286,72 @@ async def udise_days(
     _school(actor, REPORT, year.school_id)
     s = await att_settings(request, db, actor, year.school_id)
     return {"students": await summary.fill_udise_days(db, year, s, as_of or sheet.today())}
+
+
+# Offline marking ------------------------------------------------------------------------
+
+
+class SyncSheet(BaseModel):
+    client_id: str = Field(min_length=1, max_length=64)
+    section_id: uuid.UUID
+    date: date
+    period: int = Field(0, ge=0, le=16)
+    version: int = Field(0, ge=0)
+    marks: list[MarkIn] = Field(default_factory=list, max_length=200)
+
+
+class SyncIn(BaseModel):
+    sheets: list[SyncSheet] = Field(max_length=50)
+
+
+@router.get("/sync", dependencies=[require(MARK)])
+async def sync_pull(
+    actor: CurrentActor,
+    db: TenantDB,
+    since: datetime | None = None,
+    school_id: uuid.UUID | None = None,
+) -> dict[str, Any]:
+    """The sections this account marks, their pupils and registers changed since a cursor."""
+    from sqlalchemy import select
+
+    scope = actor.scope_for(MARK)
+    stmt = (
+        select(Section)
+        .join(AcademicYear, AcademicYear.id == Section.year_id)
+        .where(AcademicYear.status == "active")
+    )
+    if school_id is not None and scope.covers_school(school_id):
+        stmt = stmt.where(Section.school_id == school_id)
+    else:
+        stmt = stmt.where(Section.id.in_(scope.sections))
+    sections = list((await db.execute(stmt.order_by(Section.id))).scalars())
+    return await sync.pull(db, sections, since)
+
+
+@router.post("/sync", dependencies=[require(MARK)])
+async def sync_push(
+    body: SyncIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    not_during_support(actor)
+
+    async def load(section_id: uuid.UUID) -> tuple[Section, AcademicYear]:
+        return await _section(db, actor, section_id, MARK)
+
+    async def settings_for(school_id: uuid.UUID) -> AttendanceSettings:
+        return await att_settings(request, db, actor, school_id)
+
+    items = [
+        {
+            "client_id": x.client_id,
+            "section_id": x.section_id,
+            "date": x.date,
+            "period": x.period,
+            "version": x.version,
+            "marks": [sheet.MarkIn(m.student_id, m.mark, m.note) for m in x.marks],
+        }
+        for x in body.sheets
+    ]
+    results = await sync.push(
+        db, items, load, settings_for, actor.account_id, lambda sec: can_edit_late(actor, sec)
+    )
+    return {"results": results}
