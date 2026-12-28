@@ -128,3 +128,28 @@ async def my_attendance(request: Request, actor: CurrentActor, db: TenantDB) -> 
             }
         )
     return {"items": items}
+
+
+class MyStaffLeaveIn(BaseModel):
+    from_date: date
+    to_date: date
+    kind: str = Field(pattern="^(casual|sick|earned|maternity|duty|other)$")
+    reason: str = Field(min_length=3, max_length=500)
+
+
+@router.post("/attendance/staff-leave", status_code=201, dependencies=[self_only()])
+async def my_staff_leave(body: MyStaffLeaveIn, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    """A staff member asks for their own leave; HR decides."""
+    from app.modules.attendance import staffdays
+    from app.modules.people.models import StaffProfile
+
+    not_during_support(actor)
+    staff = (
+        await db.execute(select(StaffProfile).where(StaffProfile.account_id == actor.account_id))
+    ).scalar_one_or_none()
+    if staff is None or not await module_on(db, staff.main_school_id, "attendance"):
+        raise NotFound(code="record.not_found")
+    row = await staffdays.ask_leave(
+        db, staff, body.from_date, body.to_date, body.kind, body.reason, actor.account_id
+    )
+    return leave.leave_out(row)

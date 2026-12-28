@@ -7,14 +7,15 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 
+from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
-from app.core.http.errors import NotFound
+from app.core.http.errors import Conflict, NotFound, ValidationFailed
 from app.modules.academic.models import AcademicYear, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
-from app.modules.attendance import leave, sheet, summary, sync
-from app.modules.attendance.models import LeaveRequest
+from app.modules.attendance import leave, sheet, staffdays, summary, sync
+from app.modules.attendance.models import AttendanceDevice, DeviceUser, LeaveRequest
 from app.modules.attendance.settings import AttendanceSettings
-from app.modules.people.models import Enrolment, Student
+from app.modules.people.models import Enrolment, StaffProfile, Student
 from app.modules.people.students import current_enrolment
 from app.modules.platform import settings_store
 
@@ -355,3 +356,200 @@ async def sync_push(
         db, items, load, settings_for, actor.account_id, lambda sec: can_edit_late(actor, sec)
     )
     return {"results": results}
+
+
+# Staff ----------------------------------------------------------------------------------
+
+
+class StaffDayIn(BaseModel):
+    staff_id: uuid.UUID
+    date: date
+    status: str = Field(pattern="^(present|absent|half_day|leave|on_duty)$")
+    note: str | None = Field(default=None, max_length=200)
+
+
+class StaffLeaveIn(BaseModel):
+    staff_id: uuid.UUID
+    from_date: date
+    to_date: date
+    kind: str = Field(pattern="^(casual|sick|earned|maternity|duty|other)$")
+    reason: str = Field(min_length=3, max_length=500)
+
+
+async def _staff(db: TenantDB, actor: Actor, staff_id: uuid.UUID, code: str) -> StaffProfile:
+    row = await db.get(StaffProfile, staff_id)
+    if row is None or not actor.scope_for(code).covers_school(row.main_school_id):
+        raise NotFound(code="record.not_found")
+    return row
+
+
+@router.get("/staff/day", dependencies=[require(STAFF_R)])
+async def staff_day(
+    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB, on: date | None = None
+) -> dict[str, object]:
+    _school(actor, STAFF_R, school_id)
+    day = on or sheet.today()
+    return {"date": day.isoformat(), "items": await staffdays.day_list(db, school_id, day)}
+
+
+@router.put("/staff/day", dependencies=[require(STAFF_W)])
+async def set_staff_day(body: StaffDayIn, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    not_during_support(actor)
+    staff = await _staff(db, actor, body.staff_id, STAFF_W)
+    if body.date > sheet.today():
+        raise ValidationFailed("Not for a future day", code="attendance.future")
+    row = await staffdays.set_day(db, staff, body.date, body.status, body.note, actor.account_id)
+    return {"staff_id": str(staff.id), "date": row.on_date.isoformat(), "status": row.status}
+
+
+@router.post("/staff/leave", status_code=201, dependencies=[require(STAFF_W)])
+async def staff_leave(body: StaffLeaveIn, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    not_during_support(actor)
+    staff = await _staff(db, actor, body.staff_id, STAFF_W)
+    row = await staffdays.ask_leave(
+        db, staff, body.from_date, body.to_date, body.kind, body.reason, actor.account_id
+    )
+    return leave.leave_out(row)
+
+
+@router.get("/staff/leave", dependencies=[require(STAFF_R)])
+async def list_staff_leave(
+    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB, status: str | None = "pending"
+) -> dict[str, object]:
+    from sqlalchemy import select
+
+    _school(actor, STAFF_R, school_id)
+    stmt = select(LeaveRequest).where(
+        LeaveRequest.staff_id.is_not(None), LeaveRequest.school_id == school_id
+    )
+    if status:
+        stmt = stmt.where(LeaveRequest.status == status)
+    rows = await db.execute(stmt.order_by(LeaveRequest.from_date).limit(500))
+    return {"items": [leave.leave_out(r) for r in rows.scalars()]}
+
+
+@router.post("/staff/leave/{leave_id}/decide", dependencies=[require(STAFF_W)])
+async def decide_staff_leave(
+    leave_id: uuid.UUID, body: LeaveDecideIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    row = await db.get(LeaveRequest, leave_id)
+    if row is None or row.staff_id is None:
+        raise NotFound(code="record.not_found")
+    await _staff(db, actor, row.staff_id, STAFF_W)
+    return leave.leave_out(
+        await staffdays.decide_leave(db, row, body.approve, body.note, actor.account_id)
+    )
+
+
+# Punch machines -------------------------------------------------------------------------
+
+
+class DeviceIn(BaseModel):
+    school_id: uuid.UUID
+    serial: str = Field(min_length=4, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
+    name: str = Field(min_length=1, max_length=80)
+    allowed_ip: str | None = Field(default=None, max_length=45)
+
+
+class DeviceUserIn(BaseModel):
+    school_id: uuid.UUID
+    pin: str = Field(min_length=1, max_length=20, pattern=r"^[0-9A-Za-z]+$")
+    staff_id: uuid.UUID | None = None
+    student_id: uuid.UUID | None = None
+
+
+@router.post("/devices", status_code=201, dependencies=[require(DEVICE)])
+async def add_device(body: DeviceIn, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    import ipaddress
+
+    from sqlalchemy import text
+
+    not_during_support(actor)
+    _school(actor, DEVICE, body.school_id)
+    if body.allowed_ip:
+        try:
+            ipaddress.ip_address(body.allowed_ip)
+        except ValueError:
+            raise ValidationFailed("Not an IP address", code="attendance.ip") from None
+    taken = (
+        await db.execute(text("SELECT 1 FROM device_route WHERE serial = :s"), {"s": body.serial})
+    ).first()
+    if taken:
+        raise Conflict("This machine is already registered", code="attendance.device_taken")
+    dev = AttendanceDevice(
+        id=uuid7(),
+        org_id=actor.org_id,
+        school_id=body.school_id,
+        serial=body.serial,
+        name=body.name,
+        allowed_ip=body.allowed_ip,
+        created_by=actor.account_id,
+    )
+    db.add(dev)
+    await db.execute(
+        text("INSERT INTO device_route (serial, org_id) VALUES (:s, :o)"),
+        {"s": body.serial, "o": actor.org_id},
+    )
+    await db.flush()
+    return _device_out(dev)
+
+
+def _device_out(d: AttendanceDevice) -> dict[str, Any]:
+    return {
+        "id": str(d.id),
+        "school_id": str(d.school_id),
+        "serial": d.serial,
+        "name": d.name,
+        "allowed_ip": d.allowed_ip,
+        "active": d.active,
+        "last_seen": d.last_seen.isoformat() if d.last_seen else None,
+    }
+
+
+@router.get("/devices", dependencies=[require(DEVICE)])
+async def list_devices(
+    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    from sqlalchemy import select
+
+    _school(actor, DEVICE, school_id)
+    rows = await db.execute(select(AttendanceDevice).where(AttendanceDevice.school_id == school_id))
+    return {"items": [_device_out(d) for d in rows.scalars()]}
+
+
+@router.put("/device-users", dependencies=[require(DEVICE)])
+async def set_device_user(body: DeviceUserIn, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    """Which person a user id on the machines stands for."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    not_during_support(actor)
+    _school(actor, DEVICE, body.school_id)
+    if (body.staff_id is None) == (body.student_id is None):
+        raise ValidationFailed("Give a staff member or a pupil", code="attendance.device_user")
+    if body.staff_id and (await _staff(db, actor, body.staff_id, DEVICE)) is None:
+        raise NotFound(code="record.not_found")
+    if body.student_id:
+        st = await db.get(Student, body.student_id)
+        if st is None or st.school_id != body.school_id:
+            raise NotFound(code="record.not_found")
+    ins = insert(DeviceUser).values(
+        id=uuid7(),
+        org_id=actor.org_id,
+        school_id=body.school_id,
+        pin=body.pin,
+        staff_id=body.staff_id,
+        student_id=body.student_id,
+        created_by=actor.account_id,
+    )
+    await db.execute(
+        ins.on_conflict_do_update(
+            index_elements=["school_id", "pin"],
+            set_={"staff_id": ins.excluded.staff_id, "student_id": ins.excluded.student_id},
+        )
+    )
+    return {
+        "pin": body.pin,
+        "staff_id": str(body.staff_id) if body.staff_id else None,
+        "student_id": str(body.student_id) if body.student_id else None,
+    }
