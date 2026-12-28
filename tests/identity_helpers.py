@@ -74,3 +74,38 @@ async def account(org_id: uuid.UUID, account_id: uuid.UUID) -> UserAccount:
         acct = await db.get(UserAccount, account_id)
         assert acct is not None
         return acct
+
+
+async def token_for(
+    org_id: uuid.UUID, account_id: uuid.UUID, impersonated_by: uuid.UUID | None = None
+) -> str:
+    """A real session and access token for an account, without going through sign-in."""
+    from app.modules.identity.sessions import ClientInfo, start_session
+
+    async with unit_of_work() as db:
+        await apply_tenant(db, org_id)
+        acct = await db.get(UserAccount, account_id)
+        assert acct is not None
+        if acct.mfa_required and await totp.totp_credential(db, acct.id) is None:
+            db.add(
+                Credential(
+                    id=uuid7(),
+                    org_id=org_id,
+                    account_id=acct.id,
+                    type="totp",
+                    secret=totp.encrypt_secret(totp.new_secret()),
+                    confirmed=True,
+                )
+            )
+            await db.flush()
+        issued = await start_session(
+            db, acct, ClientInfo(ip="127.0.0.1", platform="web"), impersonated_by=impersonated_by
+        )
+    return issued.access_token
+
+
+def bearer(token: str, school: uuid.UUID | None = None) -> dict[str, str]:
+    h = {"Authorization": f"Bearer {token}"}
+    if school:
+        h["X-School-Id"] = str(school)
+    return h

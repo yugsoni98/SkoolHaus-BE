@@ -71,7 +71,10 @@ async def test_role_required_mfa_gives_setup_only_token(client: AsyncClient) -> 
         "/api/v1/auth/refresh", headers=MOBILE, json={"refresh_token": out["refresh_token"]}
     )
     assert decode_access_token(refreshed.json()["access_token"]).mfa_setup_only is False
-    removal = await client.delete("/api/v1/me/mfa/totp", headers=auth)
+    still_setup = await client.delete("/api/v1/me/mfa/totp", headers=auth)
+    assert still_setup.json()["error"]["code"] == "auth.mfa_setup_required"
+    full = {"Authorization": f"Bearer {refreshed.json()['access_token']}"}
+    removal = await client.delete("/api/v1/me/mfa/totp", headers=full)
     assert removal.status_code == 422
     assert removal.json()["error"]["code"] == "mfa.required_by_role"
     async with unit_of_work() as db:

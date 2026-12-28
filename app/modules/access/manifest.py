@@ -6,6 +6,8 @@ manifest = ModuleManifest(
     version="0.1.0",
     kind="core",
     depends_on=("identity",),
+    router="app.modules.access.router:router",
+    extra_routers=(("app.modules.access.me_router:router", "/me"),),
     permissions=(
         PermissionDef("access.role.read", "See roles and what they allow"),
         PermissionDef("access.role.manage", "Create, change and delete roles"),

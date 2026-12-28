@@ -70,6 +70,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.state.registry = registry
     registry.mount(app)
+    from app.core.http.guards import check_routes
+
+    check_routes(app)
     setup_telemetry(app, settings)
     return app
 

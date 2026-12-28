@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
@@ -21,6 +22,18 @@ from app.modules.identity.sessions import revoke_all_for_account, revoke_session
 from app.modules.identity.tokens import AccessClaims
 
 router = APIRouter()
+
+
+def _self(**kw: bool) -> Any:
+    from app.modules.access.actor import self_only
+
+    return self_only(**kw)
+
+
+def _setup() -> Any:
+    return _self(setup_ok=True, not_in_support=True)
+
+
 RECENT = timedelta(minutes=10)
 
 
@@ -77,7 +90,7 @@ def _no_impersonation(claims: AccessClaims) -> None:
         raise Forbidden("Not allowed while supporting a school", code="auth.not_during_support")
 
 
-@router.get("/sessions", response_model=list[SessionOut])
+@router.get("/sessions", response_model=list[SessionOut], dependencies=[_self()])
 async def my_sessions(claims: Claims) -> list[SessionOut]:
     async with unit_of_work() as db:
         await apply_tenant(db, claims.org_id)
@@ -110,7 +123,7 @@ async def my_sessions(claims: Claims) -> list[SessionOut]:
         ]
 
 
-@router.delete("/sessions/{session_id}", response_model=OkOut)
+@router.delete("/sessions/{session_id}", response_model=OkOut, dependencies=[_self()])
 async def end_session(session_id: uuid.UUID, claims: Claims) -> OkOut:
     async with unit_of_work() as db:
         await apply_tenant(db, claims.org_id)
@@ -121,7 +134,7 @@ async def end_session(session_id: uuid.UUID, claims: Claims) -> OkOut:
     return OkOut()
 
 
-@router.post("/password", response_model=OkOut)
+@router.post("/password", response_model=OkOut, dependencies=[_self(not_in_support=True)])
 async def change_password(body: PasswordChangeIn, claims: Claims) -> OkOut:
     _no_impersonation(claims)
     async with unit_of_work() as db:
@@ -145,7 +158,7 @@ async def change_password(body: PasswordChangeIn, claims: Claims) -> OkOut:
     return OkOut()
 
 
-@router.post("/mfa/totp", response_model=TotpSetupOut)
+@router.post("/mfa/totp", response_model=TotpSetupOut, dependencies=[_setup()])
 async def totp_setup(claims: Claims) -> TotpSetupOut:
     _no_impersonation(claims)
     async with unit_of_work() as db:
@@ -157,7 +170,7 @@ async def totp_setup(claims: Claims) -> TotpSetupOut:
     return TotpSetupOut(secret=secret, otpauth_uri=uri)
 
 
-@router.post("/mfa/totp/confirm", response_model=RecoveryCodesOut)
+@router.post("/mfa/totp/confirm", response_model=RecoveryCodesOut, dependencies=[_setup()])
 async def totp_confirm(body: CodeIn, claims: Claims) -> RecoveryCodesOut:
     _no_impersonation(claims)
     async with unit_of_work() as db:
@@ -167,7 +180,7 @@ async def totp_confirm(body: CodeIn, claims: Claims) -> RecoveryCodesOut:
     return RecoveryCodesOut(recovery_codes=codes)
 
 
-@router.delete("/mfa/totp", response_model=OkOut)
+@router.delete("/mfa/totp", response_model=OkOut, dependencies=[_self(not_in_support=True)])
 async def totp_remove(claims: Claims) -> OkOut:
     _no_impersonation(claims)
     async with unit_of_work() as db:

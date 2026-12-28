@@ -24,17 +24,11 @@ def test_wildcard_cors_with_credentials_refused() -> None:
         Settings(cors_origins=["*"], cors_allow_credentials=True)
 
 
-def test_dev_tenant_header_refused_when_deployed() -> None:
-    with pytest.raises(ValidationError, match="DEV_TENANT_HEADER"):
-        Settings(app_env="staging", secret_key="x" * 64, dev_tenant_header=True)
-
-
 def test_json_logs_forced_when_deployed() -> None:
     s = Settings(
         app_env="production",
         secret_key="q" * 64,
         log_json=False,
-        dev_tenant_header=False,
         jwt_private_key_pem="pem",
         otp_sender="disabled",
     )
@@ -43,7 +37,7 @@ def test_json_logs_forced_when_deployed() -> None:
 
 def test_signing_key_required_when_deployed() -> None:
     with pytest.raises(ValidationError, match="JWT_PRIVATE_KEY_PEM"):
-        Settings(app_env="production", secret_key="q" * 64, dev_tenant_header=False)
+        Settings(app_env="production", secret_key="q" * 64)
 
 
 def test_fake_otp_sender_refused_when_deployed() -> None:
@@ -51,6 +45,5 @@ def test_fake_otp_sender_refused_when_deployed() -> None:
         Settings(
             app_env="staging",
             secret_key="q" * 64,
-            dev_tenant_header=False,
             jwt_private_key_pem="pem",
         )

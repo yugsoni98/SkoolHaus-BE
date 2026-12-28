@@ -6,6 +6,7 @@ manifest = ModuleManifest(
     version="0.1.0",
     kind="core",
     depends_on=("platform",),
+    router="app.modules.identity.accounts_router:router",
     extra_routers=(
         ("app.modules.identity.auth_router:router", "/auth"),
         ("app.modules.identity.me_router:router", "/me"),

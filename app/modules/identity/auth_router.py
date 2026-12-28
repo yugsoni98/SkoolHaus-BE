@@ -1,5 +1,7 @@
 """/api/v1/auth: sign-in, refresh, logout, invites and password resets."""
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import select
 
@@ -36,6 +38,14 @@ from app.modules.identity.sessions import revoke_all_for_account, revoke_session
 from app.modules.identity.tokens import hash_refresh_token, org_from_refresh_token
 
 router = APIRouter()
+
+
+def _self() -> Any:
+    from app.modules.access.actor import self_only
+
+    return self_only()
+
+
 CODE_SENT = "If this number is registered, a code is on its way."
 
 
@@ -140,7 +150,7 @@ async def logout(request: Request, response: Response, body: RefreshIn | None = 
     return OkOut()
 
 
-@router.post("/logout-all", response_model=OkOut)
+@router.post("/logout-all", response_model=OkOut, dependencies=[_self()])
 async def logout_all(claims: Claims, response: Response) -> OkOut:
     clear_refresh_cookie(response)
     async with unit_of_work() as db:

@@ -2,7 +2,6 @@ import os
 
 TEST_DB = "classhive_test"
 os.environ.setdefault("APP_ENV", "test")
-os.environ.setdefault("DEV_TENANT_HEADER", "true")
 os.environ.setdefault(
     "DATABASE_URL", f"postgresql+asyncpg://classhive_app:classhive_app@localhost:5432/{TEST_DB}"
 )
