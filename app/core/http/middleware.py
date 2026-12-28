@@ -11,6 +11,7 @@ from starlette.responses import Response
 from starlette.types import ASGIApp
 
 from app.core.db.ids import uuid7
+from app.core.http.context import RequestMeta, set_request_meta
 from app.core.logging import get_logger
 
 log = get_logger("http")
@@ -37,6 +38,13 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         request.state.request_id = request_id
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(request_id=request_id)
+        set_request_meta(
+            RequestMeta(
+                ip=request.client.host if request.client else None,
+                user_agent=(request.headers.get("user-agent") or "")[:300] or None,
+                request_id=request_id,
+            )
+        )
         start = time.perf_counter()
         response = await call_next(request)
         duration_ms = round((time.perf_counter() - start) * 1000, 1)

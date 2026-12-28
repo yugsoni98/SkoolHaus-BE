@@ -62,6 +62,15 @@ async def set_password(session: AsyncSession, account: UserAccount, password: st
             )
         )
     await session.flush()
+    from app.modules.audit.writer import audit
+
+    await audit(
+        session,
+        "auth.password.changed" if existing else "auth.password.set",
+        org_id=account.org_id,
+        target_type="account",
+        target_id=account.id,
+    )
 
 
 async def accept_invite(

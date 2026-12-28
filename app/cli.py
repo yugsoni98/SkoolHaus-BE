@@ -75,6 +75,20 @@ async def seed() -> None:
     )
 
 
+async def audit_verify(org: uuid.UUID | None) -> int:
+    from app.modules.audit.verify import verify_all, verify_org
+
+    if org is not None:
+        async with unit_of_work() as s:
+            reports = [await verify_org(s, org)]
+    else:
+        reports = await verify_all()
+    for r in reports:
+        state = "ok" if r.ok else f"BROKEN at row {r.broken_at_seq}: {r.reason}"
+        print(f"{r.org_id}  {r.rows} rows  {state}")
+    return 0 if all(r.ok for r in reports) else 1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -89,6 +103,8 @@ def main() -> None:
     e.add_argument("--school", type=uuid.UUID, required=True)
     e.add_argument("--module", required=True)
     sub.add_parser("seed")
+    v = sub.add_parser("audit-verify")
+    v.add_argument("--org", type=uuid.UUID)
     args = parser.parse_args()
     if args.cmd == "create-org":
         asyncio.run(
@@ -102,6 +118,8 @@ def main() -> None:
         )
     elif args.cmd == "enable-module":
         asyncio.run(enable(args.org, args.school, args.module))
+    elif args.cmd == "audit-verify":
+        raise SystemExit(asyncio.run(audit_verify(args.org)))
     else:
         asyncio.run(seed())
 

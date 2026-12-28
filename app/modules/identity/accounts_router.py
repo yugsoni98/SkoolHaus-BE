@@ -13,6 +13,7 @@ from app.core.http.errors import Conflict, Forbidden, NotFound
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.access.models import RoleAssignment
 from app.modules.access.service import assign
+from app.modules.audit.writer import audit
 from app.modules.identity.accounts import NewAccount, create_account
 from app.modules.identity.invites import send_invite
 from app.modules.identity.models import Person, UserAccount
@@ -152,6 +153,17 @@ async def invite_account(body: InviteIn, actor: CurrentActor, db: TenantDB) -> I
             db, actor.grantor(), account.id, body.role_id, body.scope_type, body.school_ids
         )
     await send_invite(db, account)
+    await audit(
+        db,
+        "identity.account.invited",
+        target_type="account",
+        target_id=account.id,
+        changes={
+            "kind": body.kind,
+            "role_id": str(body.role_id) if body.role_id else None,
+            "school_ids": [str(s) for s in body.school_ids],
+        },
+    )
     person = await db.get(Person, account.person_id)
     assert person is not None
     return InviteOut(account=_out(account, person), invite_sent=True)
@@ -177,4 +189,11 @@ async def change_account(
         account.status = "locked" if body.action == "lock" else "disabled"
         await revoke_all_for_account(db, account.id, f"account_{body.action}ed")
     await db.flush()
+    await audit(
+        db,
+        f"identity.account.{body.action}ed",
+        target_type="account",
+        target_id=account.id,
+        changes={"status": account.status},
+    )
     return _out(account, person)

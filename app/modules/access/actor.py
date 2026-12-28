@@ -10,6 +10,7 @@ from fastapi import Depends, Request
 from app.core import ratelimit
 from app.core.db.session import unit_of_work
 from app.core.db.tenant import TenantContext, apply_tenant
+from app.core.http.context import set_request_actor
 from app.core.http.deps import set_tenant_resolver
 from app.core.http.errors import Forbidden, ValidationFailed
 from app.modules.access import permissions
@@ -83,6 +84,7 @@ async def _load_actor(request: Request) -> Actor:
         school_id,
     )
     request.state.actor = actor
+    set_request_actor(actor.account_id, actor.kind, actor.impersonated_by)
     return actor
 
 

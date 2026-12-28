@@ -79,6 +79,29 @@ async def _finish(
     return SignInResult(selection_ticket=ticket, options=options)
 
 
+async def _record_failure(
+    identifier: str, tried: list[tuple[uuid.UUID, uuid.UUID]], failures: int
+) -> None:
+    """Failed sign-ins stay recorded although the request fails: in each organisation's
+    audit log for accounts that exist, and in the security log otherwise."""
+    from app.modules.audit.writer import audit_committed, security_event
+
+    locked = failures >= 5
+    if not tried:
+        await security_event("sign_in_failed", identifier, {"locked": locked})
+        return
+    for org_id, account_id in tried:
+        await audit_committed(
+            "auth.sign_in_locked" if locked else "auth.sign_in_failed",
+            org_id=org_id,
+            target_type="account",
+            target_id=account_id,
+            actor_account_id=account_id,
+            actor_kind="staff",
+            changes={"failures": failures},
+        )
+
+
 async def password_sign_in(
     session: AsyncSession, raw_identifier: str, password: str, client: ClientInfo
 ) -> SignInResult:
@@ -89,6 +112,7 @@ async def password_sign_in(
         await ratelimit.hit(f"rl:pw_ip:{client.ip}", 30, WINDOW_15M)
 
     passed: list[UserAccount] = []
+    tried: list[tuple[uuid.UUID, uuid.UUID]] = []
     checked = False
     for m in await find_login(session, identifier):
         account = await _load_account(session, m.org_id, m.account_id)
@@ -104,6 +128,7 @@ async def password_sign_in(
         if cred is None:
             continue
         checked = True
+        tried.append((account.org_id, account.id))
         if verify_password(cred.secret, password):
             if needs_rehash(cred.secret):
                 cred.secret = hash_password(password)
@@ -113,6 +138,7 @@ async def password_sign_in(
         burn_time()
     if not passed:
         await ratelimit.record(fail_key, WINDOW_15M)
+        await _record_failure(identifier, tried, await ratelimit.count(fail_key, WINDOW_15M))
         raise NotAuthenticated(LOGIN_FAILED, code="auth.login_failed")
     await ratelimit.clear(fail_key)
 
@@ -136,6 +162,7 @@ async def mfa_sign_in(
     payload = await use_ticket(session, ticket, "mfa")
     pairs = _unpack(payload["pairs"])
     ok: list[tuple[uuid.UUID, uuid.UUID]] = []
+    failed: list[tuple[uuid.UUID, uuid.UUID]] = []
     for org_id, account_id in pairs:
         await ratelimit.check(f"rl:mfa_fail:{account_id}", 5, WINDOW_15M)
         await apply_tenant(session, org_id)
@@ -151,8 +178,20 @@ async def mfa_sign_in(
             ok.append((org_id, account_id))
         else:
             await ratelimit.record(f"rl:mfa_fail:{account_id}", WINDOW_15M)
+            failed.append((org_id, account_id))
     await apply_tenant(session, None)
     if not ok:
+        from app.modules.audit.writer import audit_committed
+
+        for org_id, account_id in failed:
+            await audit_committed(
+                "auth.mfa_failed",
+                org_id=org_id,
+                target_type="account",
+                target_id=account_id,
+                actor_account_id=account_id,
+                actor_kind="staff",
+            )
         # Accounts that require MFA but have not set it up cannot finish signing in here.
         raise NotAuthenticated("The code is wrong", code="auth.mfa_failed")
     return await _finish(session, ok, client)

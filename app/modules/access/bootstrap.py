@@ -35,4 +35,14 @@ async def bootstrap_organisation(
         system = Grantor(account_id=None, org_id=org_id, perms=Effective(), system=True)
         await assign(session, system, account.id, roles[OWNER].id, "organisation")
         challenge = await send_invite(session, account)
+        from app.modules.audit.writer import audit
+
+        await audit(
+            session,
+            "identity.owner.invited",
+            org_id=org_id,
+            target_type="account",
+            target_id=account.id,
+            actor_kind="system",
+        )
     return account, challenge

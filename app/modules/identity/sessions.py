@@ -3,6 +3,7 @@
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -123,6 +124,26 @@ async def start_session(
     await emit(
         session, "identity.session.started", {"session_id": str(sess.id)}, org_id=account.org_id
     )
+    from app.modules.audit.writer import audit
+
+    await audit(
+        session,
+        "auth.support_session_started" if impersonated_by else "auth.signed_in",
+        org_id=account.org_id,
+        target_type="session",
+        target_id=sess.id,
+        actor_account_id=impersonated_by or account.id,
+        actor_kind="operator" if impersonated_by else account.kind,
+        impersonated_by=impersonated_by,
+        changes={
+            "account_id": str(account.id),
+            "platform": client.platform,
+            "minutes": minutes,
+            "reason": note,
+        }
+        if impersonated_by
+        else {"platform": client.platform},
+    )
     access = await _access(session, account, sess)
     expires_in = int(min(timedelta(minutes=15), absolute).total_seconds())
     return IssuedTokens(access, None if impersonated_by else refresh, sess.id, expires_in)
@@ -183,6 +204,17 @@ async def _revoke_family_committed(
         await emit(
             s, "identity.session.reuse_detected", {"session_id": str(session_id)}, org_id=org_id
         )
+        from app.modules.audit.writer import audit
+
+        await audit(
+            s,
+            "session.reuse_detected",
+            org_id=org_id,
+            target_type="session",
+            target_id=session_id,
+            actor_kind="system",
+            changes={"family_id": str(family_id)},
+        )
 
 
 async def revoke_family(session: AsyncSession, family_id: uuid.UUID, reason: str) -> None:
@@ -201,21 +233,38 @@ async def revoke_family(session: AsyncSession, family_id: uuid.UUID, reason: str
     await mark_revoked(list(ids))
 
 
+async def _audit_signed_out(
+    session: AsyncSession, rows: list[Any], reason: str, everywhere: bool = False
+) -> None:
+    from app.modules.audit.writer import audit
+
+    if not rows:
+        return
+    _, org_id, account_id = rows[0]
+    await audit(
+        session,
+        "auth.signed_out_everywhere" if everywhere else "auth.signed_out",
+        org_id=org_id,
+        target_type="account",
+        target_id=account_id,
+        changes={"reason": reason, "sessions": len(rows)},
+    )
+
+
 async def revoke_session(session: AsyncSession, session_id: uuid.UUID, reason: str) -> bool:
-    ids = (
+    rows = list(
         (
             await session.execute(
                 update(AuthSession)
                 .where(AuthSession.id == session_id, AuthSession.revoked_at.is_(None))
                 .values(revoked_at=datetime.now(UTC), revoked_reason=reason)
-                .returning(AuthSession.id)
+                .returning(AuthSession.id, AuthSession.org_id, AuthSession.account_id)
             )
-        )
-        .scalars()
-        .all()
+        ).all()
     )
-    await mark_revoked(list(ids))
-    return bool(ids)
+    await mark_revoked([r[0] for r in rows])
+    await _audit_signed_out(session, rows, reason)
+    return bool(rows)
 
 
 async def revoke_all_for_account(
@@ -228,10 +277,11 @@ async def revoke_all_for_account(
         update(AuthSession)
         .where(AuthSession.account_id == account_id, AuthSession.revoked_at.is_(None))
         .values(revoked_at=datetime.now(UTC), revoked_reason=reason)
-        .returning(AuthSession.id)
+        .returning(AuthSession.id, AuthSession.org_id, AuthSession.account_id)
     )
     if except_session is not None:
         stmt = stmt.where(AuthSession.id != except_session)
-    ids = list((await session.execute(stmt)).scalars().all())
-    await mark_revoked(ids)
-    return len(ids)
+    rows = list((await session.execute(stmt)).all())
+    await mark_revoked([r[0] for r in rows])
+    await _audit_signed_out(session, rows, reason, everywhere=True)
+    return len(rows)

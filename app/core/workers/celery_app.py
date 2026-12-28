@@ -31,6 +31,8 @@ celery_app.conf.update(
     task_always_eager=settings.celery_eager,
     beat_schedule={
         "dispatch-outbox": {"task": "core.dispatch_outbox", "schedule": 2.0},
+        "audit-partitions": {"task": "audit.add_partitions", "schedule": 6 * 3600.0},
+        "audit-verify": {"task": "audit.verify_chains", "schedule": 24 * 3600.0},
     },
 )
 
@@ -96,3 +98,19 @@ def _load_handlers() -> None:
     from app.core.modules.registry import ModuleRegistry, discover
 
     ModuleRegistry(discover(settings.enabled_modules)).load_handlers()
+
+
+@celery_app.task(name="audit.add_partitions")  # type: ignore[untyped-decorator]
+def audit_add_partitions() -> list[str]:
+    from app.modules.audit.verify import add_partitions
+
+    return run_async(add_partitions)
+
+
+@celery_app.task(name="audit.verify_chains")  # type: ignore[untyped-decorator]
+def audit_verify_chains() -> int:
+    """Returns how many organisations have a broken chain; each one is logged as an error,
+    which Sentry turns into an alert where it is set up."""
+    from app.modules.audit.verify import verify_all
+
+    return sum(1 for r in run_async(verify_all) if not r.ok)

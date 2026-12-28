@@ -63,6 +63,28 @@ async def _role_codes(session: AsyncSession, role_id: uuid.UUID) -> set[str]:
     return set(rows.scalars())
 
 
+async def _audit(
+    session: AsyncSession,
+    grantor: Grantor,
+    action: str,
+    target_type: str,
+    target_id: uuid.UUID,
+    changes: dict[str, object],
+) -> None:
+    from app.modules.audit.writer import audit
+
+    await audit(
+        session,
+        action,
+        org_id=grantor.org_id,
+        target_type=target_type,
+        target_id=target_id,
+        changes=changes,
+        actor_account_id=grantor.account_id,
+        actor_kind=None if grantor.account_id else "system",
+    )
+
+
 def _check_can_grant_codes(grantor: Grantor, codes: set[str]) -> None:
     if grantor.system:
         return
@@ -119,6 +141,14 @@ async def create_role(
         session.add(RolePermission(role_id=role.id, code=code, org_id=grantor.org_id))
     await session.flush()
     await emit(session, "access.role.created", {"role_id": str(role.id)})
+    await _audit(
+        session,
+        grantor,
+        "access.role.created",
+        "role",
+        role.id,
+        {"name": name, "codes": sorted(codes), "mfa_required": mfa_required},
+    )
     return role
 
 
@@ -147,21 +177,25 @@ async def update_role(
     role = await _get_role(session, role_id)
     if role.system:
         raise Forbidden("This role can't be changed", code="access.role_system")
+    diff: dict[str, object] = {}
     if codes is not None:
         unknown = codes - await _known_codes(session)
         if unknown:
             raise ValidationFailed("Unknown permission", details={"unknown": sorted(unknown)})
         current = await _role_codes(session, role.id)
         _check_can_grant_codes(grantor, (codes - current) | (current - codes))
+        diff["codes"] = {"added": sorted(codes - current), "removed": sorted(current - codes)}
         await session.execute(delete(RolePermission).where(RolePermission.role_id == role.id))
         for code in codes:
             session.add(RolePermission(role_id=role.id, code=code, org_id=role.org_id))
     if name is not None:
+        diff["name"] = {"before": role.name, "after": name}
         role.name = name
     role.updated_by = grantor.account_id
     await session.flush()
     await perms.invalidate(session, role.org_id, await _holders(session, role.id))
     await emit(session, "access.role.changed", {"role_id": str(role.id)})
+    await _audit(session, grantor, "access.role.changed", "role", role.id, diff)
     return role
 
 
@@ -176,6 +210,7 @@ async def delete_role(session: AsyncSession, grantor: Grantor, role_id: uuid.UUI
     await session.delete(role)
     await session.flush()
     await emit(session, "access.role.deleted", {"role_id": str(role_id)})
+    await _audit(session, grantor, "access.role.deleted", "role", role_id, {"name": role.name})
 
 
 def _requested_scope(scope_type: str, school_ids: list[uuid.UUID]) -> Scope:
@@ -221,6 +256,20 @@ async def assign(
     await session.flush()
     await perms.invalidate(session, role.org_id, [account.id])
     await emit(session, "access.assignment.created", {"assignment_id": str(row.id)})
+    await _audit(
+        session,
+        grantor,
+        "access.assignment.created",
+        "account",
+        account.id,
+        {
+            "assignment_id": str(row.id),
+            "role_id": str(role.id),
+            "template": role.template_key,
+            "scope_type": scope_type,
+            "school_ids": row.school_ids,
+        },
+    )
     return row
 
 
@@ -251,3 +300,15 @@ async def unassign(session: AsyncSession, grantor: Grantor, assignment_id: uuid.
     await session.flush()
     await perms.invalidate(session, row.org_id, [row.account_id])
     await emit(session, "access.assignment.removed", {"assignment_id": str(assignment_id)})
+    await _audit(
+        session,
+        grantor,
+        "access.assignment.removed",
+        "account",
+        row.account_id,
+        {
+            "assignment_id": str(assignment_id),
+            "role_id": str(role.id),
+            "template": role.template_key,
+        },
+    )
