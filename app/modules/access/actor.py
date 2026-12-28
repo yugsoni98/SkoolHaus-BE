@@ -74,7 +74,7 @@ async def _load_actor(request: Request) -> Actor:
             school_id = uuid.UUID(school_raw)
         except ValueError as exc:
             raise ValidationFailed("X-School-Id must be a UUID") from exc
-        if not any(s.covers_school(school_id) for s in eff.codes.values()):
+        if not any(s.touches_school(school_id) for s in eff.codes.values()):
             raise Forbidden("You have no access to this school", code="access.school_denied")
     actor = Actor(
         claims.account_id,

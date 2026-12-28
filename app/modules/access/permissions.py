@@ -2,7 +2,7 @@
 
 import json
 import uuid
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -21,12 +21,29 @@ class Scope:
     org: bool = False
     schools: frozenset[uuid.UUID] = frozenset()
     own: bool = False  # self scope: only the account's own records
+    # Section scope: the sections the account teaches now, and the schools they belong to.
+    sections: frozenset[uuid.UUID] = frozenset()
+    section_schools: frozenset[uuid.UUID] = frozenset()
 
     def merge(self, other: "Scope") -> "Scope":
-        return Scope(self.org or other.org, self.schools | other.schools, self.own or other.own)
+        return Scope(
+            self.org or other.org,
+            self.schools | other.schools,
+            self.own or other.own,
+            self.sections | other.sections,
+            self.section_schools | other.section_schools,
+        )
 
     def covers_school(self, school_id: uuid.UUID) -> bool:
+        """The whole school: organisation or school scope."""
         return self.org or school_id in self.schools
+
+    def touches_school(self, school_id: uuid.UUID) -> bool:
+        """Any part of the school, including through a section the account teaches."""
+        return self.covers_school(school_id) or school_id in self.section_schools
+
+    def covers_section(self, school_id: uuid.UUID, section_id: uuid.UUID) -> bool:
+        return self.covers_school(school_id) or section_id in self.sections
 
     def contains(self, other: "Scope") -> bool:
         """True when everything `other` reaches, this scope reaches too."""
@@ -52,7 +69,13 @@ class Effective:
         return json.dumps(
             {
                 "codes": {
-                    c: {"org": s.org, "schools": sorted(map(str, s.schools)), "own": s.own}
+                    c: {
+                        "org": s.org,
+                        "schools": sorted(map(str, s.schools)),
+                        "own": s.own,
+                        "sections": sorted(map(str, s.sections)),
+                        "section_schools": sorted(map(str, s.section_schools)),
+                    }
                     for c, s in self.codes.items()
                 },
                 "templates": sorted(self.templates),
@@ -64,7 +87,13 @@ class Effective:
         data = json.loads(raw)
         return Effective(
             codes={
-                c: Scope(v["org"], frozenset(uuid.UUID(x) for x in v["schools"]), v["own"])
+                c: Scope(
+                    v["org"],
+                    frozenset(uuid.UUID(x) for x in v["schools"]),
+                    v["own"],
+                    frozenset(uuid.UUID(x) for x in v.get("sections", [])),
+                    frozenset(uuid.UUID(x) for x in v.get("section_schools", [])),
+                )
                 for c, v in data["codes"].items()
             },
             templates=frozenset(data["templates"]),
@@ -78,8 +107,18 @@ def scope_from_assignment(scope_type: str, school_ids: Iterable[str]) -> Scope:
         return Scope(schools=frozenset(uuid.UUID(s) for s in school_ids))
     if scope_type == "self":
         return Scope(own=True)
-    # sections and children need B2 and B3 links; until then they reach nothing.
+    # sections are filled in by compute() from the section resolver; children need B3.
     return Scope()
+
+
+SectionResolver = Callable[[AsyncSession, uuid.UUID], Awaitable[list[tuple[uuid.UUID, uuid.UUID]]]]
+_section_resolver: SectionResolver | None = None
+
+
+def set_section_resolver(resolver: SectionResolver) -> None:
+    """The academic module registers who teaches which (section, school) now."""
+    global _section_resolver
+    _section_resolver = resolver
 
 
 def _key(org_id: uuid.UUID, account_id: uuid.UUID) -> str:
@@ -107,12 +146,21 @@ async def compute(session: AsyncSession, account_id: uuid.UUID) -> Effective:
     ).all()
     codes: dict[str, Scope] = {}
     templates: set[str] = set()
+    section_scope: Scope | None = None
+    if _section_resolver is not None and any(r[0] == "sections" for r in rows):
+        taught = await _section_resolver(session, account_id)
+        section_scope = Scope(
+            sections=frozenset(s for s, _ in taught),
+            section_schools=frozenset(sc for _, sc in taught),
+        )
     for scope_type, school_ids, template_key, code in rows:
         if template_key:
             templates.add(template_key)
         if code is None:
             continue
         scope = scope_from_assignment(scope_type, school_ids or [])
+        if scope_type == "sections" and section_scope is not None:
+            scope = section_scope
         codes[code] = codes[code].merge(scope) if code in codes else scope
     return Effective(codes, frozenset(templates))
 

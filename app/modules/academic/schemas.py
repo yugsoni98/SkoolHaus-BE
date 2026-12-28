@@ -133,3 +133,104 @@ class ImportIn(BaseModel):
     year_id: uuid.UUID
     csv: str = Field(max_length=200_000)
     dry_run: bool = True
+
+
+Board = Literal["", "cbse", "cisce", "state", "ib", "cambridge", "nios", "other"]
+
+
+class ClassIn(BaseModel):
+    year_id: uuid.UUID
+    grade_level: str = Field(max_length=8)
+    name: dict[str, str] | None = None
+    board: Board = ""
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        return None if v is None else translatable(v)
+
+
+class ClassPatch(BaseModel):
+    name: dict[str, str] | None = None
+    status: Literal["open", "closed"] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        return None if v is None else translatable(v)
+
+
+class PresetIn(BaseModel):
+    year_id: uuid.UUID
+    from_grade: str = "pp1"
+    to_grade: str = "12"
+    sections: int = Field(2, ge=1, le=10)
+    letters: str = Field("ABCDEFGHIJ", pattern=r"^[A-Z]{1,10}$")
+    naming: Literal["digits", "roman"] | None = None
+    board: Board = ""
+
+
+class SectionIn(BaseModel):
+    class_id: uuid.UUID
+    name: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9 _-]+$")
+    display_name: dict[str, str] | None = None
+    normal_limit: int | None = Field(default=None, ge=1, le=80)
+    hard_limit: int | None = Field(default=None, ge=1, le=80)
+    stream_id: uuid.UUID | None = None
+    medium: str | None = Field(default=None, max_length=8)
+    room: str | None = Field(default=None, max_length=40)
+    custom: dict[str, object] | None = None
+
+    @field_validator("display_name")
+    @classmethod
+    def _name(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        return None if v is None else translatable(v)
+
+
+class SectionPatch(BaseModel):
+    display_name: dict[str, str] | None = None
+    normal_limit: int | None = Field(default=None, ge=1, le=80)
+    hard_limit: int | None = Field(default=None, ge=1, le=80)
+    stream_id: uuid.UUID | None = None
+    medium: str | None = Field(default=None, max_length=8)
+    room: str | None = Field(default=None, max_length=40)
+    status: Literal["open", "closed"] | None = None
+    custom: dict[str, object] | None = None
+
+    @field_validator("display_name")
+    @classmethod
+    def _name(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        return None if v is None else translatable(v)
+
+
+class StreamIn(BaseModel):
+    school_id: uuid.UUID
+    code: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9_-]+$")
+    name: dict[str, str]
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: dict[str, str]) -> dict[str, str]:
+        return translatable(v)
+
+
+class NamedPatch(BaseModel):
+    name: dict[str, str] | None = None
+    status: Literal["active", "retired"] | None = None
+    colour: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        return None if v is None else translatable(v)
+
+
+class HouseIn(BaseModel):
+    school_id: uuid.UUID
+    name: dict[str, str]
+    colour: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: dict[str, str]) -> dict[str, str]:
+        return translatable(v)

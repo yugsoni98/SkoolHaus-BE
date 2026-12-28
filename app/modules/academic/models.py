@@ -48,3 +48,55 @@ class CalendarEntry(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     section_ids: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
     repeats_yearly: Mapped[bool] = mapped_column(default=False)
     note: Mapped[str | None] = mapped_column(String(300), default=None)
+
+
+class Stream(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "stream"
+    __table_args__ = (UniqueConstraint("school_id", "code"),)
+
+    code: Mapped[str] = mapped_column(String(20))
+    name: Mapped[dict[str, str]]
+    status: Mapped[str] = mapped_column(String(12), default="active")
+
+
+class House(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "house"
+
+    name: Mapped[dict[str, str]]
+    colour: Mapped[str | None] = mapped_column(String(7), default=None)
+    status: Mapped[str] = mapped_column(String(12), default="active")
+
+
+class SchoolClass(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "school_class"
+    __table_args__ = (UniqueConstraint("year_id", "grade_level", "board"),)
+
+    year_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("academic_year.id", ondelete="CASCADE"), index=True
+    )
+    grade_level: Mapped[str] = mapped_column(ForeignKey("grade_level.code"))
+    name: Mapped[dict[str, str]]
+    board: Mapped[str] = mapped_column(String(16), default="")
+    position: Mapped[int]
+    status: Mapped[str] = mapped_column(String(12), default="open")
+
+
+class Section(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    __tablename__ = "section"
+    __table_args__ = (UniqueConstraint("class_id", "name"),)
+
+    year_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("academic_year.id", ondelete="CASCADE"), index=True
+    )
+    class_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("school_class.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(20))
+    display_name: Mapped[dict[str, str]]
+    normal_limit: Mapped[int]
+    hard_limit: Mapped[int]
+    stream_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("stream.id"), default=None)
+    medium: Mapped[str | None] = mapped_column(String(8), default=None)
+    room: Mapped[str | None] = mapped_column(String(40), default=None)
+    status: Mapped[str] = mapped_column(String(12), default="open")
+    custom: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))

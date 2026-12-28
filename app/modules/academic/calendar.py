@@ -43,7 +43,14 @@ class Target:
 async def target_for(
     db: AsyncSession, class_id: uuid.UUID | None, section_id: uuid.UUID | None
 ) -> Target:
-    """A section implies its class; classes and sections arrive in B2.5."""
+    """A section implies its class."""
+    if section_id is not None:
+        from app.modules.academic.models import Section
+
+        section = await db.get(Section, section_id)
+        if section is None:
+            raise NotFound(code="academic.section_not_found")
+        class_id = section.class_id
     return Target(class_id=class_id, section_id=section_id)
 
 

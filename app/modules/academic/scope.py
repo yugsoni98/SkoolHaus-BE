@@ -7,6 +7,13 @@ from app.modules.access.actor import Actor
 
 
 def check_school(actor: Actor, code: str, school_id: uuid.UUID) -> None:
-    """Records outside the caller's schools look the same as missing ones."""
-    if not actor.scope_for(code).covers_school(school_id):
+    """Reading needs any part of the school (a teacher's own sections count); changing needs
+    the whole school. Records outside look the same as missing ones."""
+    scope = actor.scope_for(code)
+    ok = (
+        scope.touches_school(school_id)
+        if code.endswith(".read")
+        else scope.covers_school(school_id)
+    )
+    if not ok:
         raise NotFound(code="record.not_found")
