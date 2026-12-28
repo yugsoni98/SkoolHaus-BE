@@ -33,6 +33,18 @@ class Settings(BaseSettings):
     enabled_modules: list[str] = ["system", "platform", "identity"]
     dev_tenant_header: bool = False
     celery_eager: bool = False
+    # Identity (B1)
+    argon2_time_cost: int = 3
+    argon2_memory_kib: int = 65536
+    argon2_parallelism: int = 2
+    otp_sender: Literal["fake", "disabled"] = "fake"
+    otp_ttl_seconds: int = 300
+    jwt_private_key_pem: str = ""
+    jwt_previous_public_keys_pem: list[str] = []
+    jwt_key_file: str = ".keys/jwt_ed25519.pem"
+    jwt_issuer: str = "classhive"
+    access_token_minutes: int = 15
+    totp_encryption_key: str = ""
 
     @property
     def is_deployed(self) -> bool:
@@ -49,6 +61,10 @@ class Settings(BaseSettings):
                 raise ValueError("SECRET_KEY must be a real secret of at least 32 characters")
             if self.dev_tenant_header:
                 raise ValueError("DEV_TENANT_HEADER may only be on in local or test")
+            if not self.jwt_private_key_pem:
+                raise ValueError("JWT_PRIVATE_KEY_PEM must be set outside local and test")
+            if self.otp_sender == "fake":
+                raise ValueError("the fake OTP sender may only be used in local or test")
             if not self.log_json:
                 self.log_json = True
         return self

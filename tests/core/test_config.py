@@ -30,5 +30,27 @@ def test_dev_tenant_header_refused_when_deployed() -> None:
 
 
 def test_json_logs_forced_when_deployed() -> None:
-    s = Settings(app_env="production", secret_key="q" * 64, log_json=False, dev_tenant_header=False)
+    s = Settings(
+        app_env="production",
+        secret_key="q" * 64,
+        log_json=False,
+        dev_tenant_header=False,
+        jwt_private_key_pem="pem",
+        otp_sender="disabled",
+    )
     assert s.log_json is True
+
+
+def test_signing_key_required_when_deployed() -> None:
+    with pytest.raises(ValidationError, match="JWT_PRIVATE_KEY_PEM"):
+        Settings(app_env="production", secret_key="q" * 64, dev_tenant_header=False)
+
+
+def test_fake_otp_sender_refused_when_deployed() -> None:
+    with pytest.raises(ValidationError, match="fake OTP sender"):
+        Settings(
+            app_env="staging",
+            secret_key="q" * 64,
+            dev_tenant_header=False,
+            jwt_private_key_pem="pem",
+        )
