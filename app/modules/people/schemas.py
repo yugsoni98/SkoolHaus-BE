@@ -211,3 +211,16 @@ class LinkPatch(BaseModel):
     lives_with: bool | None = None
     restriction: str | None = Field(default=None, max_length=300)
     clear_restriction: bool = False
+
+
+class DocumentDecision(BaseModel):
+    status: Literal["verified", "rejected"]
+    note: str | None = Field(default=None, max_length=300)
+
+
+class ConsentIn(BaseModel):
+    purpose: Literal["apaar", "photo_public", "third_party_sharing", "marketing"]
+    given: bool
+    method: Literal["paper", "app", "in_person"] = "in_person"
+    guardian_id: uuid.UUID | None = None
+    note: str | None = Field(default=None, max_length=300)
