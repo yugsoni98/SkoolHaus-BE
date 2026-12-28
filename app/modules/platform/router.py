@@ -366,3 +366,56 @@ async def retire_custom_field(
         changes={"key": d.key, "entity": d.entity},
     )
     return custom_fields.definition_out(d)
+
+
+class ModuleSwitch(BaseModel):
+    enabled: bool
+
+
+@router.put(
+    "/schools/{school_id}/modules/{module_key}", dependencies=[require("platform.module.manage")]
+)
+async def switch_module(
+    school_id: uuid.UUID,
+    module_key: str,
+    body: ModuleSwitch,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+) -> dict[str, Any]:
+    """Turn a switchable module on or off for one school. Core modules are always on."""
+    from datetime import UTC, datetime
+
+    from app.core.modules.models import SchoolModule
+
+    not_during_support(actor)
+    if not actor.scope_for("platform.module.manage").covers_school(school_id):
+        raise NotFound(code="record.not_found")
+    manifest = request.app.state.registry.by_key.get(module_key)
+    if manifest is None:
+        raise NotFound(code="module.unknown")
+    if manifest.kind != "switchable":
+        raise Conflict("Core modules are always on", code="module.core")
+    row = (
+        await db.execute(
+            select(SchoolModule).where(
+                SchoolModule.school_id == school_id, SchoolModule.module_key == module_key
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = SchoolModule(
+            org_id=actor.org_id, school_id=school_id, module_key=module_key, enabled=body.enabled
+        )
+        db.add(row)
+    row.enabled = body.enabled
+    row.enabled_at = datetime.now(UTC) if body.enabled else row.enabled_at
+    await db.flush()
+    await audit(
+        db,
+        f"platform.module.{'enabled' if body.enabled else 'disabled'}",
+        target_type="school",
+        target_id=school_id,
+        changes={"module": module_key},
+    )
+    return {"school_id": str(school_id), "module": module_key, "enabled": row.enabled}

@@ -1,6 +1,7 @@
 """Students leaving, transfer certificates and the end-of-year promotion."""
 
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import date
 from typing import Any
 
@@ -207,6 +208,11 @@ async def _tc_fields(db: AsyncSession, student: Student, body: TcIn) -> dict[str
     }
 
 
+DuesCheck = Callable[[AsyncSession, Student], Awaitable[int | None]]
+DUES_CHECKS: list[DuesCheck] = []
+"""Each returns what the student still owes, or None where it has no say (fees off)."""
+
+
 async def issue_tc(
     db: AsyncSession,
     student: Student,
@@ -217,9 +223,23 @@ async def issue_tc(
 ) -> TransferCertificate:
     if student.status == "enrolled":
         raise Conflict("Record the student's leaving first", code="people.tc_not_left")
-    if not body.dues_cleared:
-        raise ValidationFailed(
-            "A TC is issued only after the school's dues are cleared", code="people.tc_dues"
+    open_dues: int | None = None
+    for check in DUES_CHECKS:
+        found = await check(db, student)
+        if found is not None:
+            open_dues = (open_dues or 0) + found
+    if reissue_of is not None:
+        pass  # the first issue already passed the dues check
+    elif open_dues is None:
+        if not body.dues_cleared:
+            raise ValidationFailed(
+                "A TC is issued only after the school's dues are cleared", code="people.tc_dues"
+            )
+    elif open_dues > 0 and not body.dues_override_reason:
+        raise Conflict(
+            "This student has fees still due. Collect them, or give a reason to issue anyway.",
+            code="people.tc_dues_open",
+            details={"open_dues": open_dues},
         )
     live = (
         await db.execute(
@@ -247,7 +267,10 @@ async def issue_tc(
         student_id=student.id,
         serial_number=serial,
         issued_on=today,
-        fields=await _tc_fields(db, student, body),
+        fields={
+            **await _tc_fields(db, student, body),
+            "all_dues_paid": "no" if open_dues else "yes",
+        },
         dues_cleared_by=actor_id,
         reissue_of=reissue_of,
         created_by=actor_id,
@@ -259,7 +282,12 @@ async def issue_tc(
         "people.tc.issued",
         target_type="student",
         target_id=student.id,
-        changes={"serial": serial, "reissue_of": str(reissue_of) if reissue_of else None},
+        changes={
+            "serial": serial,
+            "reissue_of": str(reissue_of) if reissue_of else None,
+            "open_dues": open_dues,
+            "dues_override_reason": body.dues_override_reason if open_dues else None,
+        },
     )
     return row
 

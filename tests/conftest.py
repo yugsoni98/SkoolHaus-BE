@@ -82,3 +82,12 @@ async def db(conn: AsyncConnection) -> AsyncIterator[AsyncSession]:
         yield session
     finally:
         await session.close()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_fake_gateway() -> None:
+    from app.modules.fees import gateway
+
+    gateway.FAKE.orders.clear()
+    gateway.FAKE.payments.clear()
+    gateway.FAKE.refunds.clear()

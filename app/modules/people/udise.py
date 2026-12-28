@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import decrypt_field
+from app.core.csvout import safe_cell
 from app.modules.academic.models import AcademicYear, SchoolClass, Section, Stream
 from app.modules.identity.models import Person
 from app.modules.people.models import Enrolment, Guardian, Student, StudentGuardian
@@ -127,44 +128,47 @@ async def build(db: AsyncSession, year: AcademicYear, with_aadhaar: bool) -> tup
         aadhaar = decrypt_field(s.aadhaar_enc) if with_aadhaar and s.aadhaar_enc else ""
         w.writerow(
             [
-                school.udise_code or "",
-                c.grade_level,
-                sec.name,
-                e.roll_number or "",
-                full_name(p).upper(),
-                GENDER.get(p.gender or "", ""),
-                p.birth_date.strftime("%d/%m/%Y") if p.birth_date else "",
-                f.get("mother", ""),
-                f.get("father", ""),
-                f.get("guardian", ""),
-                aadhaar,
-                s.name_as_aadhaar or "",
-                f.get("mobile", ""),
-                f.get("email", ""),
-                s.mother_tongue or "",
-                CATEGORY.get(s.social_category or "", ""),
-                MINORITY.get(s.minority or "", ""),
-                _yn(s.bpl),
-                _yn(s.aay),
-                _yn(s.ews),
-                _yn(s.cwsn),
-                s.impairment_code or "",
-                _yn(s.disability_certificate),
-                s.disability_percent or "",
-                _yn(s.indian_national),
-                _yn(s.out_of_school),
-                s.blood_group or "",
-                s.admission_number,
-                s.admission_date.strftime("%d/%m/%Y"),
-                e.medium or "",
-                _stream(streams.get(e.stream_id)) if e.stream_id else "",
-                PREVIOUS.get(e.previous_status or "", ""),
-                _yn(e.rte),
-                RESULT.get(e.result or "", ""),
-                e.marks_percent if e.marks_percent is not None else "",
-                e.days_attended or "",
-                s.pen or "",
-                s.apaar_id or "",
+                safe_cell(v)
+                for v in [
+                    school.udise_code or "",
+                    c.grade_level,
+                    sec.name,
+                    e.roll_number or "",
+                    full_name(p).upper(),
+                    GENDER.get(p.gender or "", ""),
+                    p.birth_date.strftime("%d/%m/%Y") if p.birth_date else "",
+                    f.get("mother", ""),
+                    f.get("father", ""),
+                    f.get("guardian", ""),
+                    aadhaar,
+                    s.name_as_aadhaar or "",
+                    f.get("mobile", ""),
+                    f.get("email", ""),
+                    s.mother_tongue or "",
+                    CATEGORY.get(s.social_category or "", ""),
+                    MINORITY.get(s.minority or "", ""),
+                    _yn(s.bpl),
+                    _yn(s.aay),
+                    _yn(s.ews),
+                    _yn(s.cwsn),
+                    s.impairment_code or "",
+                    _yn(s.disability_certificate),
+                    s.disability_percent or "",
+                    _yn(s.indian_national),
+                    _yn(s.out_of_school),
+                    s.blood_group or "",
+                    s.admission_number,
+                    s.admission_date.strftime("%d/%m/%Y"),
+                    e.medium or "",
+                    _stream(streams.get(e.stream_id)) if e.stream_id else "",
+                    PREVIOUS.get(e.previous_status or "", ""),
+                    _yn(e.rte),
+                    RESULT.get(e.result or "", ""),
+                    e.marks_percent if e.marks_percent is not None else "",
+                    e.days_attended or "",
+                    s.pen or "",
+                    s.apaar_id or "",
+                ]
             ]
         )
     return out.getvalue().encode("utf-8-sig"), len(rows)

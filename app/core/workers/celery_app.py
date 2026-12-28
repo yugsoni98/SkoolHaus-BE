@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from celery import Celery
+from celery.schedules import crontab
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -34,6 +35,9 @@ celery_app.conf.update(
         "audit-partitions": {"task": "audit.add_partitions", "schedule": 6 * 3600.0},
         "audit-verify": {"task": "audit.verify_chains", "schedule": 24 * 3600.0},
         "people-end-leavers": {"task": "people.end_leavers", "schedule": 3600.0},
+        # 01:30 and 02:30 in India
+        "fees-late-fees": {"task": "fees.late_fees", "schedule": crontab(hour=20, minute=0)},
+        "fees-reconcile": {"task": "fees.reconcile", "schedule": crontab(hour=21, minute=0)},
     },
 )
 
@@ -123,3 +127,20 @@ def people_end_leavers() -> int:
     from app.modules.people.staff import end_leavers
 
     return run_async(end_leavers)
+
+
+@celery_app.task(name="fees.late_fees")  # type: ignore[untyped-decorator]
+def fees_late_fees() -> int:
+    from app.modules.fees.reconcile import late_fees_nightly
+
+    return run_async(late_fees_nightly)
+
+
+@celery_app.task(name="fees.reconcile")  # type: ignore[untyped-decorator]
+def fees_reconcile() -> int:
+    """Yesterday's gateway payments against our receipts, for every school with a gateway."""
+    from app.core.modules.registry import ModuleRegistry, discover
+    from app.modules.fees.reconcile import nightly
+
+    registry = ModuleRegistry(discover(settings.enabled_modules))
+    return run_async(lambda sessions: nightly(sessions, registry))

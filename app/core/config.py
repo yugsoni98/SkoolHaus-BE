@@ -40,6 +40,7 @@ class Settings(BaseSettings):
         "academic",
         "people",
         "admissions",
+        "fees",
     ]
     celery_eager: bool = False
     # Identity (B1)
