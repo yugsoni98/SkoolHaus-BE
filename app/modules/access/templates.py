@@ -164,6 +164,8 @@ _B6_ALL = (
     "comms.provider.manage",
 )
 
+_B8_ALL = ("timetable.read", "timetable.manage", "timetable.publish", "timetable.substitute")
+
 ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
     2: {
         "org_owner": _B2_ALL,
@@ -258,6 +260,14 @@ ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
         "front_desk": ("comms.message.read", "comms.notice.read"),
         "class_teacher": ("comms.notice.read", "comms.notice.publish"),
         "accountant": ("comms.message.read",),
+    },
+    7: {
+        "org_owner": _B8_ALL,
+        "school_admin": _B8_ALL,
+        "principal": _B8_ALL,
+        "class_teacher": ("timetable.read",),
+        "subject_teacher": ("timetable.read",),
+        "front_desk": ("timetable.read",),
     },
 }
 CURRENT_VERSION = max(ADDITIONS, default=1)

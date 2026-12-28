@@ -16,6 +16,7 @@ def load_all_models() -> type[Base]:
     import app.modules.identity.models
     import app.modules.people.models
     import app.modules.platform.models
-    import app.modules.platform_ops.models  # noqa: F401
+    import app.modules.platform_ops.models
+    import app.modules.timetable.models  # noqa: F401
 
     return Base
