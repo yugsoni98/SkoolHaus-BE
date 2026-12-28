@@ -210,7 +210,11 @@ async def enrol(
 
 
 async def create(
-    db: AsyncSession, body: StudentIn, settings: PeopleSettings, actor_id: uuid.UUID | None
+    db: AsyncSession,
+    body: StudentIn,
+    settings: PeopleSettings,
+    actor_id: uuid.UUID | None,
+    new_to_school: bool = True,
 ) -> tuple[Student, Enrolment | None]:
     school = await _school(db, body.school_id)
     if body.birth_date >= date.today():
@@ -251,7 +255,7 @@ async def create(
         ) from exc
     enrolment = None
     if body.enrolment:
-        enrolment = await enrol(db, student, body.enrolment, actor_id, new_to_school=True)
+        enrolment = await enrol(db, student, body.enrolment, actor_id, new_to_school=new_to_school)
     await audit(
         db,
         "people.student.created",

@@ -17,7 +17,16 @@ from app.modules.academic.models import AcademicYear, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.audit.writer import audit
 from app.modules.identity.models import Person, UserAccount
-from app.modules.people import documents, guardians, leaving, staff, students, visibility
+from app.modules.people import (
+    documents,
+    guardians,
+    importer,
+    leaving,
+    staff,
+    students,
+    udise,
+    visibility,
+)
 from app.modules.people.models import (
     Enrolment,
     Guardian,
@@ -954,3 +963,70 @@ async def promote(
     return await leaving.promote(
         db, year, to_year, set(body.detain), body.dry_run, actor.account_id
     )
+
+
+# Import and export --------------------------------------------------------------------
+
+
+@router.post("/import", dependencies=[require("people.import")])
+async def import_students(
+    request: Request, actor: CurrentActor, db: TenantDB, year_id: uuid.UUID, check_only: bool = True
+) -> dict[str, Any]:
+    """The CSV is the raw request body. With check_only false, every row is saved or none."""
+    not_during_support(actor)
+    year = await db.get(AcademicYear, year_id)
+    if year is None:
+        raise NotFound(code="record.not_found")
+    await visibility.require_school(actor, "people.import", year.school_id)
+    await visibility.require_school(actor, S_W, year.school_id)
+    text = (await _read_body(request)).decode("utf-8", errors="replace")
+    good, errors = await importer.check(db, year, text)
+    if errors or check_only:
+        return {
+            "saved": 0,
+            "valid_rows": len(good),
+            "errors": errors[:200],
+            "error_count": len(errors),
+        }
+    settings = await people_settings(request, db, actor, year.school_id)
+    saved = await importer.save(db, year, good, settings, actor.account_id)
+    return {"saved": saved, "valid_rows": len(good), "errors": [], "error_count": 0}
+
+
+@router.post("/exports/udise", dependencies=[require("people.export")])
+async def export_udise(
+    actor: CurrentActor, db: TenantDB, year_id: uuid.UUID, include_aadhaar: bool = False
+) -> dict[str, Any]:
+    not_during_support(actor)
+    year = await db.get(AcademicYear, year_id)
+    if year is None:
+        raise NotFound(code="record.not_found")
+    await visibility.require_school(actor, "people.export", year.school_id)
+    if include_aadhaar:
+        if not actor.has("people.student.read_identity"):
+            raise Forbidden(details={"missing": ["people.student.read_identity"]})
+        await visibility.require_school(actor, "people.student.read_identity", year.school_id)
+    data, count = await udise.build(db, year, include_aadhaar)
+    f = await storage.save_generated(
+        db,
+        actor.org_id,
+        year.school_id,
+        data,
+        f"udise-students-{year.name}.csv",
+        "text/csv",
+        actor.account_id,
+    )
+    await audit(
+        db,
+        "people.export.udise",
+        target_type="academic_year",
+        target_id=year.id,
+        changes={"rows": count, "aadhaar": include_aadhaar},
+        sensitive=frozenset({"identity"}) if include_aadhaar else frozenset(),
+    )
+    token = storage.link_token(actor.org_id, f.id, actor.account_id)
+    return {
+        "rows": count,
+        "url": f"/api/v1/files/download?t={token}",
+        "expires_in": get_settings().file_link_seconds,
+    }

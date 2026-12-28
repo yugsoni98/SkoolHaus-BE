@@ -73,6 +73,37 @@ async def save(
     return row
 
 
+async def save_generated(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    school_id: uuid.UUID | None,
+    data: bytes,
+    name: str,
+    content_type: str,
+    actor_id: uuid.UUID | None,
+) -> FileObject:
+    """A file ClassHive made itself, such as an export. Never used for uploads."""
+    file_id = uuid7()
+    key = f"{org_id}/{file_id}"
+    path = _root() / key
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    row = FileObject(
+        id=file_id,
+        org_id=org_id,
+        school_id=school_id,
+        storage_key=key,
+        sha256=hashlib.sha256(data).hexdigest(),
+        size=len(data),
+        content_type=content_type,
+        original_name=name[:200],
+        created_by=actor_id,
+    )
+    db.add(row)
+    await db.flush()
+    return row
+
+
 def read(row: FileObject) -> bytes:
     path = _root() / row.storage_key
     if not path.is_file():

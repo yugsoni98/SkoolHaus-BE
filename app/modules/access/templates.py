@@ -10,6 +10,7 @@ class RoleTemplate:
     codes: tuple[str, ...]
     mfa_required: bool = False
     system: bool = False
+    since: int = 1  # the template version that added it; older organisations get it then
 
 
 _ADMIN = (
@@ -64,6 +65,19 @@ TEMPLATES: tuple[RoleTemplate, ...] = (
         "front_desk",
         {"en": "Front desk", "hi": "स्वागत कक्ष"},
         ("platform.school.read", "identity.account.read"),
+    ),
+    RoleTemplate(
+        "admission_officer",
+        {"en": "Admission officer", "hi": "प्रवेश अधिकारी"},
+        ("platform.school.read",),
+        since=3,
+    ),
+    RoleTemplate(
+        "hr",
+        {"en": "HR", "hi": "मानव संसाधन"},
+        ("platform.school.read", "identity.account.read"),
+        mfa_required=True,
+        since=3,
     ),
     RoleTemplate("guardian", {"en": "Parent or guardian", "hi": "अभिभावक"}, ()),
     RoleTemplate("student", {"en": "Student", "hi": "विद्यार्थी"}, ()),
@@ -163,6 +177,21 @@ ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
         ),
         "guardian": ("people.student.read", "people.guardian.read"),
         "student": ("people.student.read",),
+        "admission_officer": (
+            "academic.year.read",
+            "academic.structure.read",
+            "academic.calendar.read",
+            "people.student.read",
+            "people.student.manage",
+            "people.guardian.read",
+            "people.guardian.manage",
+            "people.document.read",
+            "people.document.verify",
+            "admissions.application.read",
+            "admissions.application.manage",
+            "admissions.decide",
+        ),
+        "hr": ("people.staff.read", "people.staff.manage", "people.staff.read_checks"),
     },
 }
 CURRENT_VERSION = max(ADDITIONS, default=1)
