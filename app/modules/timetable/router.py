@@ -154,9 +154,43 @@ async def list_rooms(school_id: uuid.UUID, actor: CurrentActor, db: TenantDB) ->
                 "name": r.name,
                 "kind": r.kind,
                 "capacity": r.capacity,
+                "active": r.active,
             }
             for r in rows.scalars()
         ]
+    }
+
+
+class RoomPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    kind: Literal["classroom", "lab", "computer", "library", "hall", "ground"] | None = None
+    capacity: int | None = Field(default=None, ge=1, le=2000)
+    active: bool | None = None
+
+
+@router.patch("/rooms/{room_id}", dependencies=[require(MANAGE)])
+async def edit_room(
+    room_id: uuid.UUID, body: RoomPatch, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Change a room, or take it out of use. A room out of use keeps its past periods but
+    can't be given new ones."""
+    not_during_support(actor)
+    r = await db.get(Room, room_id)
+    if r is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, MANAGE, r.school_id)
+    for k, v in body.model_dump(exclude_unset=True).items():
+        if v is not None or k == "capacity":
+            setattr(r, k, v)
+    r.updated_by = actor.account_id
+    await db.flush()
+    return {
+        "id": str(r.id),
+        "code": r.code,
+        "name": r.name,
+        "kind": r.kind,
+        "capacity": r.capacity,
+        "active": r.active,
     }
 
 

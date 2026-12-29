@@ -144,6 +144,8 @@ async def put_slot(
         room = await db.get(Room, room_id)
         if room is None or room.school_id != tt.school_id:
             raise NotFound(code="record.not_found")
+        if not room.active:
+            raise ValidationFailed("That room is out of use", code="timetable.room_inactive")
     found = await clashes(
         db, tt, section.id, day, period, subject_id, cs.group_id, teacher_id, room_id
     )
