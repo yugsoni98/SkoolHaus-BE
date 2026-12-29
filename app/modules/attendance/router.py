@@ -632,3 +632,186 @@ async def set_device_user(body: DeviceUserIn, actor: CurrentActor, db: TenantDB)
         "staff_id": str(body.staff_id) if body.staff_id else None,
         "student_id": str(body.student_id) if body.student_id else None,
     }
+
+
+class DevicePatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    allowed_ip: str | None = Field(default=None, max_length=45)
+    active: bool | None = None
+
+
+@router.patch("/devices/{device_id}", dependencies=[require(DEVICE)])
+async def edit_device(
+    device_id: uuid.UUID, body: DevicePatch, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Rename a machine, change the network it may send from, or switch it off."""
+    import ipaddress
+
+    not_during_support(actor)
+    dev = await db.get(AttendanceDevice, device_id)
+    if dev is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, DEVICE, dev.school_id)
+    data = body.model_dump(exclude_unset=True)
+    if data.get("allowed_ip"):
+        try:
+            ipaddress.ip_address(data["allowed_ip"])
+        except ValueError:
+            raise ValidationFailed("Not an IP address", code="attendance.ip") from None
+    for k, v in data.items():
+        if k == "active" and v is None:
+            continue
+        setattr(dev, k, v or None if k == "allowed_ip" else v)
+    dev.updated_by = actor.account_id
+    await db.flush()
+    from app.modules.audit.writer import audit
+
+    await audit(
+        db,
+        "attendance.device.changed",
+        target_type="attendance_device",
+        target_id=dev.id,
+        changes={k: str(v) for k, v in data.items()},
+    )
+    return _device_out(dev)
+
+
+@router.get("/device-users", dependencies=[require(DEVICE)])
+async def list_device_users(
+    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    """Every user id on the machines and who it stands for, plus ids seen in punches that
+    no one has been matched to yet."""
+    from sqlalchemy import func, select
+
+    from app.modules.attendance.models import DevicePunch
+    from app.modules.identity.models import Person, UserAccount
+    from app.modules.people.students import full_name
+
+    _school(actor, DEVICE, school_id)
+    rows = list(
+        (
+            await db.execute(
+                select(DeviceUser).where(DeviceUser.school_id == school_id).order_by(DeviceUser.pin)
+            )
+        ).scalars()
+    )
+    names: dict[uuid.UUID, str] = {}
+    staff_ids = [r.staff_id for r in rows if r.staff_id]
+    pupil_ids = [r.student_id for r in rows if r.student_id]
+    if staff_ids:
+        for sid, p in (
+            await db.execute(
+                select(StaffProfile.id, Person)
+                .join(UserAccount, UserAccount.id == StaffProfile.account_id)
+                .join(Person, Person.id == UserAccount.person_id)
+                .where(StaffProfile.id.in_(staff_ids))
+            )
+        ).all():
+            names[sid] = full_name(p)
+    if pupil_ids:
+        for sid, p in (
+            await db.execute(
+                select(Student.id, Person)
+                .join(Person, Person.id == Student.person_id)
+                .where(Student.id.in_(pupil_ids))
+            )
+        ).all():
+            names[sid] = full_name(p)
+    known = {r.pin for r in rows}
+    unmatched = [
+        {"pin": pin, "punches": int(n), "last": last.isoformat()}
+        for pin, n, last in (
+            await db.execute(
+                select(DevicePunch.pin, func.count(), func.max(DevicePunch.punched_at))
+                .where(DevicePunch.school_id == school_id)
+                .group_by(DevicePunch.pin)
+                .order_by(DevicePunch.pin)
+            )
+        ).all()
+        if pin not in known
+    ]
+    return {
+        "items": [
+            {
+                "id": str(r.id),
+                "pin": r.pin,
+                "staff_id": str(r.staff_id) if r.staff_id else None,
+                "student_id": str(r.student_id) if r.student_id else None,
+                "name": names.get(r.staff_id or r.student_id),  # type: ignore[arg-type]
+            }
+            for r in rows
+        ],
+        "unmatched": unmatched[:500],
+    }
+
+
+@router.delete("/device-users/{user_id}", status_code=204, dependencies=[require(DEVICE)])
+async def delete_device_user(user_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> Response:
+    not_during_support(actor)
+    row = await db.get(DeviceUser, user_id)
+    if row is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, DEVICE, row.school_id)
+    await db.delete(row)
+    return Response(status_code=204)
+
+
+# Setup and the month register ------------------------------------------------------------
+
+
+@router.get("/setup", dependencies=[require(READ)])
+async def setup(
+    school_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """How the school takes attendance, for the register screen."""
+    if not actor.scope_for(READ).touches_school(school_id):
+        raise NotFound(code="record.not_found")
+    s = await att_settings(request, db, actor, school_id)
+    return {
+        "mode": s.mode,
+        "periods_per_day": s.periods_per_day,
+        "minimum_percent": s.minimum_percent,
+        "edit_window_hours": s.edit_window_hours,
+    }
+
+
+@router.get("/sections/{section_id}/register", dependencies=[require(READ)])
+async def month_register(
+    section_id: uuid.UUID,
+    month: str,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    format: str = "xlsx",
+) -> Response:
+    """The month's register as a sheet: a row per pupil, a column per day. In period mode a
+    day shows the periods present, such as 6/8."""
+    import calendar
+    import re
+
+    from app.core import sheets
+
+    if not re.fullmatch(r"\d{4}-\d{2}", month) or format not in ("xlsx", "csv"):
+        raise ValidationFailed("Give the month as 2026-08", code="attendance.month")
+    section, _year = await _section(db, actor, section_id, READ)
+    y, m = int(month[:4]), int(month[5:])
+    if not 1 <= m <= 12:
+        raise ValidationFailed("Give the month as 2026-08", code="attendance.month")
+    s = await att_settings(request, db, actor, section.school_id)
+    header, rows = await summary.month_grid(db, section, y, m, s)
+    await _audit_register(db, section, month)
+    name = f"register-{section.name}-{calendar.month_abbr[m]}-{y}"
+    return sheets.download(header, rows, name, format, f"{calendar.month_abbr[m]} {y}")
+
+
+async def _audit_register(db: TenantDB, section: Section, month: str) -> None:
+    from app.modules.audit.writer import audit
+
+    await audit(
+        db,
+        "attendance.register.downloaded",
+        target_type="section",
+        target_id=section.id,
+        changes={"month": month},
+    )

@@ -156,3 +156,75 @@ async def fill_udise_days(
             .values(days_attended=int(t.present))
         )
     return len(found)
+
+
+async def month_grid(
+    db: AsyncSession, section: Any, year_n: int, month: int, settings: AttendanceSettings
+) -> tuple[list[str], list[list[Any]]]:
+    """A section's month: one row per pupil on the roll that month, one column per day that
+    has a register, then the month's totals."""
+    import calendar
+    from datetime import timedelta
+
+    from app.modules.attendance.sheet import roster
+    from app.modules.people.students import full_name
+
+    first = date(year_n, month, 1)
+    last = date(year_n, month, calendar.monthrange(year_n, month)[1])
+    people: dict[uuid.UUID, tuple[Any, Any, Any]] = {}
+    d = first
+    while d <= last:
+        for s, p, e in await roster(db, section, d):
+            people.setdefault(s.id, (s, p, e))
+        d += timedelta(days=7)
+    for s, p, e in await roster(db, section, last):
+        people.setdefault(s.id, (s, p, e))
+    marks: dict[uuid.UUID, dict[date, list[str]]] = defaultdict(lambda: defaultdict(list))
+    days: set[date] = set()
+    for sid, on, mark in (
+        await db.execute(
+            select(AttendanceMark.student_id, AttendanceSession.on_date, AttendanceMark.mark)
+            .join(AttendanceSession, AttendanceSession.id == AttendanceMark.session_id)
+            .where(
+                AttendanceSession.section_id == section.id,
+                AttendanceSession.on_date >= first,
+                AttendanceSession.on_date <= last,
+            )
+        )
+    ).all():
+        marks[sid][on].append(mark)
+        days.add(on)
+    cols = sorted(days)
+    header = [
+        "Roll no.",
+        "Admission no.",
+        "Student",
+        *[str(c.day) for c in cols],
+        "Days",
+        "Present",
+        "Percent",
+    ]
+    rows: list[list[Any]] = []
+
+    def order(item: tuple[Any, Any, Any]) -> tuple[int, str]:
+        return (item[2].roll_number or 999, item[1].first_name.lower())
+
+    for s, p, e in sorted(people.values(), key=order):
+        mine = marks.get(s.id, {})
+        line: list[Any] = [e.roll_number, s.admission_number, full_name(p)]
+        taught, present = 0, 0.0
+        for c in cols:
+            ms = mine.get(c)
+            if not ms:
+                line.append("")
+                continue
+            taught += 1
+            value = sum(score(m, settings) for m in ms) / len(ms)
+            present += value
+            if settings.mode == "period" and len(ms) > 1:
+                line.append(f"{sum(1 for m in ms if score(m, settings) >= 1)}/{len(ms)}")
+            else:
+                line.append(ms[0])
+        line += [taught, round(present, 1), round(100 * present / taught, 1) if taught else ""]
+        rows.append(line)
+    return header, rows
