@@ -271,6 +271,85 @@ async def shortage(
     )
 
 
+@router.get("/reports/daily", dependencies=[require(REPORT)])
+async def daily(
+    year_id: uuid.UUID,
+    start: date,
+    end: date,
+    actor: CurrentActor,
+    db: TenantDB,
+) -> dict[str, Any]:
+    """Marks per day across the sections this person can see, for dashboards. Only the
+    day's main register (period 0) counts."""
+    from sqlalchemy import func, select
+
+    from app.modules.attendance.models import AttendanceMark, AttendanceSession
+
+    if end < start or (end - start).days > 92:
+        raise ValidationFailed("Ask for at most 92 days at a time", code="attendance.range")
+    year = await db.get(AcademicYear, year_id)
+    if year is None:
+        raise NotFound(code="record.not_found")
+    scope = actor.scope_for(REPORT)
+    sections = select(Section.id).where(Section.year_id == year.id)
+    if not scope.covers_school(year.school_id):
+        if year.school_id not in scope.section_schools:
+            raise NotFound(code="record.not_found")
+        sections = sections.where(Section.id.in_(scope.sections))
+    section_ids = list((await db.execute(sections)).scalars())
+    rows = (
+        await db.execute(
+            select(AttendanceSession.on_date, AttendanceMark.mark, func.count())
+            .join(AttendanceMark, AttendanceMark.session_id == AttendanceSession.id)
+            .where(
+                AttendanceSession.year_id == year.id,
+                AttendanceSession.period == 0,
+                AttendanceSession.section_id.in_(section_ids),
+                AttendanceSession.on_date >= start,
+                AttendanceSession.on_date <= end,
+            )
+            .group_by(AttendanceSession.on_date, AttendanceMark.mark)
+        )
+    ).all()
+    taken = dict(
+        (
+            await db.execute(
+                select(AttendanceSession.on_date, func.count())
+                .where(
+                    AttendanceSession.year_id == year.id,
+                    AttendanceSession.period == 0,
+                    AttendanceSession.section_id.in_(section_ids),
+                    AttendanceSession.on_date >= start,
+                    AttendanceSession.on_date <= end,
+                )
+                .group_by(AttendanceSession.on_date)
+            )
+        ).all()
+    )
+    names = {
+        "P": "present",
+        "L": "late",
+        "H": "half_day",
+        "A": "absent",
+        "LV": "leave",
+        "OD": "on_duty",
+    }
+    days: dict[date, dict[str, Any]] = {}
+    for on, mark, n in rows:
+        d = days.setdefault(on, {"date": on.isoformat(), **{v: 0 for v in names.values()}})
+        d[names.get(mark, "absent")] += n
+    items = []
+    for on in sorted(days):
+        d = days[on]
+        marked = sum(d[v] for v in names.values())
+        attended = d["present"] + d["late"] + d["on_duty"] + d["half_day"] / 2
+        d["marked"] = marked
+        d["percent"] = round(attended * 100 / marked, 1) if marked else None
+        d["sections_taken"] = taken.get(on, 0)
+        items.append(d)
+    return {"sections": len(section_ids), "items": items}
+
+
 @router.post("/years/{year_id}/udise-days", dependencies=[require(REPORT)])
 async def udise_days(
     year_id: uuid.UUID,
