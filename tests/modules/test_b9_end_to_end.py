@@ -110,7 +110,7 @@ async def test_plan_to_published_report_card(client: AsyncClient) -> None:
     assert late.json()["error"]["code"] == "exams.published"
 
     out = await client.get(f"{u}/export", headers=s.owner, params={"board": "cbse"})
-    rows = list(csv.reader(io.StringIO(out.text)))
+    rows = list(csv.reader(io.StringIO(out.text.lstrip("\ufeff"))))
     assert rows[0][:5] == ["Board", "Roll no.", "Board reference", "Student", "Subject code"]
     assert rows[0][5:7] == ["TH", "IA"]
     assert len(rows) == 1 + 3 * 5

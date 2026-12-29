@@ -72,7 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "X-ClassHive-Client",
             "If-None-Match",
         ],
-        expose_headers=["X-Request-Id", "ETag"],
+        expose_headers=["X-Request-Id", "ETag", "Content-Disposition"],
     )
     app.add_middleware(RequestContextMiddleware, hsts=settings.is_deployed)
     install_error_handlers(app)

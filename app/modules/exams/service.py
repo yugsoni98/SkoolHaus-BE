@@ -33,6 +33,7 @@ from app.modules.exams.models import (
     HpcEntry,
     MarkEntry,
     MarkSheet,
+    SupplementaryMark,
 )
 from app.modules.identity.models import Person
 from app.modules.people.models import ElectiveChoice, Enrolment, Student
@@ -450,6 +451,11 @@ async def compute(
     cls = await db.get(SchoolClass, plan.class_id)
     assert cls is not None
     codes = {s.id: s.code for s in (await db.execute(select(Subject))).scalars()}
+    supp: dict[uuid.UUID, dict[str, tuple[Decimal | None, Decimal, bool]]] = {}
+    for m in (
+        await db.execute(select(SupplementaryMark).where(SupplementaryMark.plan_id == plan.id))
+    ).scalars():
+        supp.setdefault(m.student_id, {})[m.subject] = (m.marks, m.max_marks, m.absent)
     counts: dict[str, int] = {}
     for section in sections:
         lines = await subject_lines(db, cls, section)
@@ -499,18 +505,22 @@ async def compute(
                     )
                 )
             pct, grade, result, missing = engine.overall(subs, scale.bands, plan.supplementary_max)
+            subject_rows: list[dict[str, Any]] = [
+                {
+                    "subject": s.subject,
+                    "percent": str(s.percent) if s.percent is not None else None,
+                    "grade": s.grade,
+                    "passed": s.passed,
+                    "parts": s.parts,
+                    "missing": s.missing,
+                }
+                for s in subs
+            ]
+            result = engine.after_supplementary(
+                subject_rows, result, supp.get(st.id, {}), plan.pass_percent
+            )
             row = {
-                "subjects": [
-                    {
-                        "subject": s.subject,
-                        "percent": str(s.percent) if s.percent is not None else None,
-                        "grade": s.grade,
-                        "passed": s.passed,
-                        "parts": s.parts,
-                        "missing": s.missing,
-                    }
-                    for s in subs
-                ],
+                "subjects": subject_rows,
                 "percent": pct,
                 "grade": grade,
                 "result": result,
@@ -581,6 +591,26 @@ def result_out(r: ExamResult) -> dict[str, Any]:
 # Report card and export -----------------------------------------------------------------
 
 
+RESULT_TEXT = {
+    "pass": "passed",
+    "supplementary": "supplementary exam due",
+    "supp_passed": "passed after supplementary",
+    "fail": "not passed",
+    "incomplete": "incomplete",
+}
+
+
+def _subject_note(s: dict[str, Any]) -> str:
+    sup = s.get("supplementary")
+    if sup:
+        return (
+            f"  (supplementary {sup['percent']}%, passed)"
+            if sup.get("passed")
+            else f"  (supplementary {'absent' if sup.get('absent') else sup['percent'] + '%'})"
+        )
+    return "" if s.get("passed") else "  (not passed)"
+
+
 async def report_card(db: AsyncSession, plan: AssessmentPlan, r: ExamResult) -> bytes:
     student = await db.get(Student, r.student_id)
     assert student is not None
@@ -603,14 +633,19 @@ async def report_card(db: AsyncSession, plan: AssessmentPlan, r: ExamResult) -> 
         lines.append(
             (
                 f"{s['subject']}:  {s.get('percent') or '-'}%  grade {s.get('grade') or '-'}"
-                f"{'' if s.get('passed') else '  (not passed)'}   [{parts}]",
+                f"{_subject_note(s)}   [{parts}]",
                 10,
                 False,
             )
         )
     lines += [
         ("", 6, False),
-        (f"Overall: {r.percent or '-'}%   grade {r.grade or '-'}   result {r.result}", 12, True),
+        (
+            f"Overall: {r.percent or '-'}%   grade {r.grade or '-'}   "
+            f"result {RESULT_TEXT.get(r.result, r.result)}",
+            12,
+            True,
+        ),
     ]
     try:
         from app.modules.attendance import summary
@@ -658,6 +693,13 @@ async def report_card(db: AsyncSession, plan: AssessmentPlan, r: ExamResult) -> 
 
 
 async def export_csv(db: AsyncSession, plan: AssessmentPlan, board: str) -> str:
+    header, rows = await export_table(db, plan, board)
+    return to_csv(header, rows)
+
+
+async def export_table(
+    db: AsyncSession, plan: AssessmentPlan, board: str
+) -> tuple[list[str], list[list[Any]]]:
     comps = await components(db, plan.id)
     results = (
         await db.execute(
@@ -703,7 +745,7 @@ async def export_csv(db: AsyncSession, plan: AssessmentPlan, board: str) -> str:
                     r.result,
                 ]
             )
-    return to_csv(header, rows)
+    return header, rows
 
 
 # Progress card --------------------------------------------------------------------------

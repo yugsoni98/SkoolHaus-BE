@@ -88,6 +88,10 @@ async def test_leaving_and_transfer_certificates(client: AsyncClient) -> None:
     assert fixed["cancelled"]["status"] == "cancelled"
     assert fixed["reissued"]["serial_number"] == f"TC/{date.today().year}/0002"
     assert fixed["reissued"]["reissue_of"] == t["id"]
+    pdf = await client.get(f"{P}/transfer-certificates/{t['id']}/pdf", headers=owner)
+    assert pdf.headers["content-type"] == "application/pdf"
+    assert pdf.content.startswith(b"%PDF")
+    assert b"Mohan Iyer" in pdf.content or b"Mohan" in pdf.content
     teacher = bearer(
         await token_for(setup.org_id, await make_member(setup, "class_teacher", "sections"))
     )

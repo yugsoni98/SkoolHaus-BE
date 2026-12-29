@@ -4,9 +4,10 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from sqlalchemy import select
 
+from app.core import sheets
 from app.core.config import get_settings
 from app.core.files import storage
 from app.core.http.deps import TenantDB
@@ -22,6 +23,7 @@ from app.modules.people import (
     guardians,
     importer,
     leaving,
+    sheet_export,
     staff,
     students,
     udise,
@@ -911,6 +913,18 @@ async def _tc(db: TenantDB, actor: Actor, tc_id: uuid.UUID) -> TransferCertifica
     return row
 
 
+@router.get("/transfer-certificates/{tc_id}/pdf", dependencies=[require(S_R)])
+async def tc_print(tc_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> Response:
+    """The certificate as a PDF, to print, sign and stamp."""
+    row = await leaving.get_tc(db, tc_id)
+    await visibility.get_visible(db, actor, S_R, row.student_id)
+    return Response(
+        await leaving.tc_pdf(db, row),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="TC-{row.id}.pdf"'},
+    )
+
+
 @router.post(
     "/transfer-certificates/{tc_id}/duplicate", status_code=201, dependencies=[require(TC)]
 )
@@ -979,7 +993,11 @@ async def import_students(
         raise NotFound(code="record.not_found")
     await visibility.require_school(actor, "people.import", year.school_id)
     await visibility.require_school(actor, S_W, year.school_id)
-    text = (await _read_body(request)).decode("utf-8", errors="replace")
+    raw = await _read_body(request)
+    if sheets.is_xlsx(raw):
+        text = sheets.to_csv_text(sheets.read_rows(raw))
+    else:
+        text = raw.decode("utf-8-sig", errors="replace")
     good, errors = await importer.check(db, year, text)
     if errors or check_only:
         return {
@@ -991,6 +1009,47 @@ async def import_students(
     settings = await people_settings(request, db, actor, year.school_id)
     saved = await importer.save(db, year, good, settings, actor.account_id)
     return {"saved": saved, "valid_rows": len(good), "errors": [], "error_count": 0}
+
+
+@router.get("/import/template", dependencies=[require("people.import")])
+async def import_template(format: Literal["xlsx", "csv"] = "xlsx") -> Response:
+    """A file with the import's columns and one sample row."""
+    header, rows = sheet_export.template()
+    return sheets.download(header, rows, "students-import-template", format, "Students")
+
+
+@router.get("/exports/students", dependencies=[require(S_R)])
+async def export_students(
+    actor: CurrentActor,
+    db: TenantDB,
+    year_id: uuid.UUID,
+    section_id: uuid.UUID | None = None,
+    format: Literal["xlsx", "csv"] = "xlsx",
+) -> Response:
+    """The year's students in the import's columns. Phones and category only for staff who
+    may see them."""
+    year = await db.get(AcademicYear, year_id)
+    if year is None:
+        raise NotFound(code="record.not_found")
+    if section_id is None:
+        await visibility.require_school(actor, "people.export", year.school_id)
+    header, rows = await sheet_export.students_table(
+        db,
+        actor,
+        year,
+        section_id,
+        with_social=actor.has("people.student.read_social"),
+        with_family=actor.has(G_R),
+        with_phones=actor.has(G_R),
+    )
+    await audit(
+        db,
+        "people.students.exported",
+        target_type="academic_year",
+        target_id=year.id,
+        changes={"rows": len(rows), "format": format, "section": str(section_id or "")},
+    )
+    return sheets.download(header, rows, f"students-{year.name}", format, "Students")
 
 
 @router.post("/exports/udise", dependencies=[require("people.export")])

@@ -110,3 +110,19 @@ class HpcEntry(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     level: Mapped[str] = mapped_column(String(16))
     note: Mapped[str | None] = mapped_column(String(500), default=None)
     author_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+
+
+class SupplementaryMark(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    """A supplementary (compartment) exam in one subject a pupil didn't pass."""
+
+    __tablename__ = "supplementary_mark"
+    __table_args__ = (UniqueConstraint("plan_id", "student_id", "subject"),)
+
+    plan_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("assessment_plan.id", ondelete="CASCADE"), index=True
+    )
+    student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("student.id"), index=True)
+    subject: Mapped[str] = mapped_column(String(20))  # the subject code, as results name it
+    marks: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), default=None)
+    max_marks: Mapped[Decimal] = mapped_column(Numeric(6, 2))
+    absent: Mapped[bool] = mapped_column(default=False)
