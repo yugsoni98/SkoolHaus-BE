@@ -242,3 +242,20 @@ async def test_hand_edits_publish_and_substitutions(client: AsyncClient) -> None
     assert (
         await client.post(f"{TT}/timetables/{tt['id']}/publish", headers=teacher)
     ).status_code == 403
+
+
+async def test_list_timetables_of_a_year(client: AsyncClient) -> None:
+    _setup, owner, year, _secs, _teachers, _subjects = await tt_school(client)
+    first = await client.post(
+        f"{TT}/timetables", headers=owner, json={"year_id": year["id"], "name": "Term 1"}
+    )
+    assert first.status_code == 201, first.text
+    second = await client.post(
+        f"{TT}/timetables", headers=owner, json={"year_id": year["id"], "name": "Term 2"}
+    )
+    assert second.status_code == 201, second.text
+    r = await client.get(f"{TT}/timetables", headers=owner, params={"year_id": year["id"]})
+    assert r.status_code == 200, r.text
+    names = [t["name"] for t in r.json()["items"]]
+    assert names == ["Term 2", "Term 1"]
+    assert all(t["status"] == "draft" for t in r.json()["items"])
