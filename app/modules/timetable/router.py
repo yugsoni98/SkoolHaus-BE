@@ -27,7 +27,10 @@ PUBLISH, SUB = "timetable.publish", "timetable.substitute"
 
 
 def _school(actor: Actor, code: str, school_id: uuid.UUID) -> None:
-    if not actor.scope_for(code).covers_school(school_id):
+    scope = actor.scope_for(code)
+    # A school's timetable is readable by anyone who teaches part of it; changes need the school
+    ok = scope.touches_school(school_id) if code == READ else scope.covers_school(school_id)
+    if not ok:
         raise NotFound(code="record.not_found")
 
 
