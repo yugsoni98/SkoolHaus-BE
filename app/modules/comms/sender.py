@@ -293,6 +293,12 @@ async def deliver(db: AsyncSession, m: Message, settings: CommsSettings) -> None
         await db.flush()
         await fallback(db, m, settings)
         return
+    if p.provider == "test":
+        # Nothing left SkoolHaus: count it as delivered so no fallback follows, at no cost.
+        m.status, m.sent_at, m.delivered_at, m.cost = "delivered", now, now, 0
+        m.reason = "test mode: logged, not sent"
+        await db.flush()
+        return
     m.status, m.sent_at, m.cost = "sent", now, cost
     await db.flush()
 
@@ -336,6 +342,9 @@ def message_out(m: Message) -> dict[str, Any]:
         "student_id": str(m.student_id) if m.student_id else None,
         "guardian_id": str(m.guardian_id) if m.guardian_id else None,
         "channel": m.channel,
+        "provider": m.provider,
+        "test": m.provider == "test",
+        "parts": adapters.sms_parts(m.body) if m.channel == "sms" else None,
         "language": m.language,
         "body": m.body,
         "status": m.status,
