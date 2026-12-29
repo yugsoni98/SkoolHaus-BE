@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 from fastapi import APIRouter, Query, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.core import sheets
@@ -23,6 +24,7 @@ from app.modules.people import (
     guardians,
     importer,
     leaving,
+    privacy,
     sheet_export,
     staff,
     students,
@@ -30,6 +32,7 @@ from app.modules.people import (
     visibility,
 )
 from app.modules.people.models import (
+    DataRequest,
     Enrolment,
     Guardian,
     StaffProfile,
@@ -1089,3 +1092,132 @@ async def export_udise(
         "url": f"/api/v1/files/download?t={token}",
         "expires_in": get_settings().file_link_seconds,
     }
+
+
+# Privacy: consents, APAAR and families' data requests -----------------------------------
+
+PRIV = "people.privacy.manage"
+
+
+async def _year(db: TenantDB, actor: Actor, code: str, year_id: uuid.UUID) -> AcademicYear:
+    year = await db.get(AcademicYear, year_id)
+    if year is None:
+        raise NotFound(code="record.not_found")
+    await visibility.require_school(actor, code, year.school_id)
+    return year
+
+
+@router.get("/consents", dependencies=[require(G_R)])
+async def consent_overview(
+    actor: CurrentActor,
+    db: TenantDB,
+    year_id: uuid.UUID,
+    format: Literal["json", "xlsx", "csv"] = "json",
+) -> Any:
+    """Each student of the year with the family's latest answer for every purpose."""
+    year = await _year(db, actor, G_R, year_id)
+    table = await privacy.consent_table(db, year.school_id, year.id)
+    if format == "json":
+        return {"purposes": list(documents.PURPOSES), "items": table}
+    word = {True: "Given", False: "Refused", None: "Not asked"}
+    header = [
+        "Admission no.",
+        "Student",
+        *[p.replace("_", " ").title() for p in documents.PURPOSES],
+    ]
+    rows = [
+        [t["admission_number"], t["name"], *[word[t["consents"][p]] for p in documents.PURPOSES]]
+        for t in table
+    ]
+    return sheets.download(header, rows, f"consents-{year.name}", format, "Consents")
+
+
+@router.get("/exports/apaar", dependencies=[require("people.export")])
+async def export_apaar(
+    actor: CurrentActor,
+    db: TenantDB,
+    year_id: uuid.UUID,
+    format: Literal["xlsx", "csv"] = "xlsx",
+) -> Response:
+    """The APAAR checklist: what ID creation on the UDISE+ portal asks for, per student, and
+    what is still missing. Aadhaar shows its last four digits only."""
+    year = await _year(db, actor, "people.export", year_id)
+    rows = await privacy.apaar_table(db, year.school_id, year.id)
+    await audit(
+        db,
+        "people.export.apaar",
+        target_type="academic_year",
+        target_id=year.id,
+        changes={"rows": len(rows), "format": format},
+    )
+    return sheets.download(list(privacy.APAAR_COLUMNS), rows, f"apaar-{year.name}", format, "APAAR")
+
+
+@router.post("/imports/apaar", dependencies=[require(S_W)])
+async def import_apaar(
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    school_id: uuid.UUID,
+    check_only: bool = True,
+) -> dict[str, Any]:
+    """APAAR IDs from the UDISE+ portal, as Excel or CSV with admission_number and apaar_id."""
+    not_during_support(actor)
+    await visibility.require_school(actor, S_W, school_id)
+    rows = sheets.read_rows(await _read_body(request))
+    return await privacy.apaar_import(db, school_id, rows, save=not check_only)
+
+
+@router.get("/data-requests", dependencies=[require(PRIV)])
+async def list_data_requests(
+    actor: CurrentActor,
+    db: TenantDB,
+    school_id: uuid.UUID,
+    status: Literal["open", "done", "refused"] | None = None,
+) -> dict[str, Any]:
+    await visibility.require_school(actor, PRIV, school_id)
+    stmt = (
+        select(DataRequest, Person)
+        .join(Student, Student.id == DataRequest.student_id)
+        .join(Person, Person.id == Student.person_id)
+        .where(DataRequest.school_id == school_id)
+    )
+    if status:
+        stmt = stmt.where(DataRequest.status == status)
+    rows = await db.execute(stmt.order_by(DataRequest.status != "open", DataRequest.due_on))
+    return {"items": [privacy.request_out(r, students.full_name(p)) for r, p in rows.all()[:500]]}
+
+
+async def _request(db: TenantDB, actor: Actor, request_id: uuid.UUID) -> DataRequest:
+    r = await db.get(DataRequest, request_id)
+    if r is None or not actor.scope_for(PRIV).covers_school(r.school_id):
+        raise NotFound(code="record.not_found")
+    return r
+
+
+@router.post("/data-requests/{request_id}/copy", dependencies=[require(PRIV)])
+async def make_data_copy(
+    request_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Builds the copy of the child's data for the family to download."""
+    not_during_support(actor)
+    r = await _request(db, actor, request_id)
+    student = await db.get(Student, r.student_id)
+    assert student is not None
+    await privacy.prepare_copy(db, r, student, actor.account_id)
+    return privacy.request_out(r)
+
+
+class DataAnswerIn(BaseModel):
+    status: Literal["done", "refused"]
+    response: str = Field(min_length=3, max_length=1000)
+
+
+@router.post("/data-requests/{request_id}/answer", dependencies=[require(PRIV)])
+async def answer_data_request(
+    request_id: uuid.UUID, body: DataAnswerIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    r = await _request(db, actor, request_id)
+    await privacy.decide(db, r, body.status, body.response, actor.account_id)
+    return privacy.request_out(r)

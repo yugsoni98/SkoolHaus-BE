@@ -38,5 +38,8 @@ manifest = ModuleManifest(
         PermissionDef("people.tc.issue", "Issue transfer certificates"),
         PermissionDef("people.import", "Import students and guardians from a file"),
         PermissionDef("people.export", "Export student data, such as the UDISE+ file"),
+        PermissionDef(
+            "people.privacy.manage", "Answer families' data requests and make data copies"
+        ),
     ),
 )
