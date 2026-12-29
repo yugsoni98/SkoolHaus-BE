@@ -22,6 +22,7 @@ from app.modules.fees.settings import FeesSettings
 from app.modules.identity.models import Person
 from app.modules.people.models import Student, StudentGuardian
 from app.modules.people.students import full_name
+from app.modules.platform.logo import logo_image
 from app.modules.platform.models import School
 
 ACCOUNT = {
@@ -305,7 +306,7 @@ async def receipt_pdf(db: AsyncSession, pay: Payment) -> bytes:
     if pay.status == "bounced":
         lines.append(("CHEQUE BOUNCED - this receipt is void.", 12, True))
     lines.append(("Computer-generated receipt.", 9, False))
-    return text_pdf(lines, title=f"Receipt {pay.receipt_number}")
+    return text_pdf(lines, title=f"Receipt {pay.receipt_number}", logo=await logo_image(db, school))
 
 
 def payment_out(p: Payment) -> dict[str, Any]:

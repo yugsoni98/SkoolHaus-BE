@@ -18,7 +18,7 @@ REASON = "Parent reports the fee receipt page is blank on Android"
 
 
 async def _operator(email: str | None = None) -> tuple[str, str]:
-    email = email or f"op-{uuid.uuid4().hex[:8]}@classhive.example"
+    email = email or f"op-{uuid.uuid4().hex[:8]}@skoolhaus.example"
     async with unit_of_work() as db:
         _, secret = await service.create_operator(db, email, "Support", OP_PASSWORD)
     return email, secret

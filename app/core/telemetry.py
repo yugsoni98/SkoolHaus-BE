@@ -21,7 +21,7 @@ def setup_telemetry(app: FastAPI, settings: Settings) -> None:
         from app.core.db.engine import get_engine
 
         provider = TracerProvider(
-            resource=Resource.create({"service.name": "classhive-api", "env": settings.app_env})
+            resource=Resource.create({"service.name": "skoolhaus-api", "env": settings.app_env})
         )
         provider.add_span_processor(
             BatchSpanProcessor(

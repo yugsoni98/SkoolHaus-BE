@@ -1,4 +1,4 @@
-"""ClassHive's own support staff. Not tenant data, and never a school role."""
+"""SkoolHaus's own support staff. Not tenant data, and never a school role."""
 
 from datetime import datetime
 

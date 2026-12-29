@@ -119,7 +119,7 @@ def main() -> None:
     e.add_argument("--school", type=uuid.UUID, required=True)
     e.add_argument("--module", required=True)
     sub.add_parser("seed")
-    o = sub.add_parser("create-operator", help="add a ClassHive support operator")
+    o = sub.add_parser("create-operator", help="add a SkoolHaus support operator")
     o.add_argument("--email", required=True)
     o.add_argument("--name", required=True)
     v = sub.add_parser("audit-verify")

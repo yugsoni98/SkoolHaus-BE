@@ -82,7 +82,7 @@ async def save_generated(
     content_type: str,
     actor_id: uuid.UUID | None,
 ) -> FileObject:
-    """A file ClassHive made itself, such as an export. Never used for uploads."""
+    """A file SkoolHaus made itself, such as an export. Never used for uploads."""
     file_id = uuid7()
     key = f"{org_id}/{file_id}"
     path = _root() / key

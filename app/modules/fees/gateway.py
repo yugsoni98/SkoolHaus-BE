@@ -1,5 +1,5 @@
 """Payment gateway adapters. Each school brings its own merchant account; the money goes
-straight to the school, never through ClassHive.
+straight to the school, never through SkoolHaus.
 
 razorpay: Orders API, refunds and payment listing over HTTPS with the school's key pair.
 Webhooks are signed with HMAC-SHA256 of the raw body using the webhook secret, sent in

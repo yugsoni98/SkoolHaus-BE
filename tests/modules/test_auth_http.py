@@ -5,8 +5,8 @@ from httpx import AsyncClient
 from app.modules.identity.otp import fake_inbox
 from tests.identity_helpers import PASSWORD, make_guardian, make_staff
 
-WEB = {"X-ClassHive-Client": "web", "Origin": "http://localhost:5173"}
-MOBILE = {"X-ClassHive-Client": "mobile"}
+WEB = {"X-SkoolHaus-Client": "web", "Origin": "http://localhost:5173"}
+MOBILE = {"X-SkoolHaus-Client": "mobile"}
 
 
 async def _login(
@@ -27,7 +27,7 @@ async def test_staff_password_sign_in_web_sets_cookie(client: AsyncClient) -> No
     assert out["status"] == "signed_in"
     assert out["access_token"]
     assert out["refresh_token"] is None  # web keeps it in an HttpOnly cookie
-    assert "ch_refresh" in out["_cookies"]
+    assert "sh_refresh" in out["_cookies"]
     assert PASSWORD not in str(out)
     assert "hash" not in str(out).lower()
 
@@ -119,13 +119,13 @@ async def test_phone_in_two_orgs_chooses_organisation(client: AsyncClient) -> No
 async def test_refresh_needs_client_header_and_origin(client: AsyncClient) -> None:
     s = await make_staff()
     out = await _login(client, s.phone, headers=WEB)
-    cookie = out["_cookies"]["ch_refresh"]
-    client.cookies.set("ch_refresh", cookie, path="/api/v1/auth")
+    cookie = out["_cookies"]["sh_refresh"]
+    client.cookies.set("sh_refresh", cookie, path="/api/v1/auth")
     no_header = await client.post("/api/v1/auth/refresh")
     assert no_header.status_code == 403
     bad_origin = await client.post(
         "/api/v1/auth/refresh",
-        headers={"X-ClassHive-Client": "web", "Origin": "https://evil.example"},
+        headers={"X-SkoolHaus-Client": "web", "Origin": "https://evil.example"},
     )
     assert bad_origin.status_code == 403
     ok = await client.post("/api/v1/auth/refresh", headers=WEB)
@@ -170,3 +170,11 @@ async def test_jwks_public(client: AsyncClient) -> None:
 async def test_bad_bodies_are_422(client: AsyncClient, path: str) -> None:
     r = await client.post(path, json={})
     assert r.status_code == 422
+
+
+async def test_older_apps_client_header_is_still_read(client: AsyncClient) -> None:
+    r = await client.post(
+        "/api/v1/auth/refresh",
+        headers={"X-ClassHive-Client": "web", "Origin": "http://localhost:5173"},
+    )
+    assert r.json()["error"]["code"] != "auth.client_header_required"

@@ -10,13 +10,23 @@ from app.modules.identity.schemas import OrgOptionOut, SignInOut
 from app.modules.identity.sessions import ClientInfo, IssuedTokens
 from app.modules.identity.signin import SignInResult
 
-COOKIE = "ch_refresh"
+COOKIE = "sh_refresh"
+# The app sends X-SkoolHaus-Client; X-ClassHive-Client is still read from older builds.
+CLIENT_HEADERS = ("x-skoolhaus-client", "x-classhive-client")
 COOKIE_PATH = "/api/v1/auth"
 Client = Literal["web", "mobile"]
 
 
+def client_header(request: Request) -> str | None:
+    for name in CLIENT_HEADERS:
+        value = request.headers.get(name)
+        if value is not None:
+            return value
+    return None
+
+
 def client_type(request: Request) -> Client:
-    return "mobile" if request.headers.get("x-classhive-client") == "mobile" else "web"
+    return "mobile" if client_header(request) == "mobile" else "web"
 
 
 def client_info(request: Request) -> ClientInfo:
@@ -30,7 +40,7 @@ def client_info(request: Request) -> ClientInfo:
 
 def require_cookie_call_guard(request: Request) -> None:
     """Refresh and logout: the client header must be present; web calls need a known Origin."""
-    header = request.headers.get("x-classhive-client")
+    header = client_header(request)
     if header not in ("web", "mobile"):
         raise Forbidden("Missing client header", code="auth.client_header_required")
     if header == "web":
