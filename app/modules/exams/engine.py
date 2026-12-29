@@ -198,3 +198,31 @@ CBSE_BANDS = [
     {"grade": "D", "from": 33, "to": 40, "remark": "Pass"},
     {"grade": "E", "from": 0, "to": 32, "remark": "Needs improvement"},
 ]
+
+
+def after_supplementary(
+    subjects: list[dict[str, Any]],
+    result: str,
+    supp: dict[str, tuple[Decimal | None, Decimal, bool]],
+    pass_percent: Decimal,
+) -> str:
+    """Adds each supplementary exam to its subject and settles the result: every failed
+    subject passed gives "supp_passed", any failed again gives "fail", and with some still to
+    sit the result stays "supplementary". A pass keeps the first attempt's percent and grade,
+    as boards print it, with the supplementary marks beside them."""
+    if result != "supplementary" or not supp:
+        return result
+    failed = [s for s in subjects if not s.get("passed")]
+    done = 0
+    for s in failed:
+        entry = supp.get(s["subject"])
+        if entry is None:
+            continue
+        marks, max_marks, absent = entry
+        pct = D0 if absent or marks is None else r2(min(marks, max_marks) / max_marks * D100)
+        ok = not absent and whole(pct) >= pass_percent
+        s["supplementary"] = {"percent": str(pct), "passed": ok, "absent": absent}
+        if not ok:
+            return "fail"
+        done += 1
+    return "supp_passed" if done == len(failed) else "supplementary"

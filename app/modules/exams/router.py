@@ -5,25 +5,30 @@ import uuid
 from decimal import Decimal
 from typing import Any, Literal
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from app.core import sheets
 from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
-from app.core.http.errors import Forbidden, NotFound
+from app.core.http.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.modules.academic.models import AcademicYear, SchoolClass, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.attendance.sheet import today
+from app.modules.audit.writer import audit
 from app.modules.exams import engine, service
 from app.modules.exams.models import (
     AssessmentComponent,
     AssessmentPlan,
     ExamResult,
     GradeScale,
+    MarkEntry,
     MarkSheet,
+    SupplementaryMark,
 )
 from app.modules.people.models import Enrolment, Student
+from app.modules.people.students import full_name
 
 router = APIRouter()
 READ, PLAN, ENTER = "exams.read", "exams.plan.manage", "exams.marks.enter"
@@ -133,6 +138,73 @@ async def add_scale(body: ScaleIn, actor: CurrentActor, db: TenantDB) -> dict[st
     db.add(s)
     await db.flush()
     return service.scale_out(s)
+
+
+class ScalePatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    bands: list[BandIn] | None = Field(default=None, min_length=1, max_length=20)
+
+
+async def _scale(db: TenantDB, actor: Actor, scale_id: uuid.UUID) -> GradeScale:
+    s = await db.get(GradeScale, scale_id)
+    if s is None:
+        raise NotFound(code="record.not_found")
+    if s.school_id is None:
+        if not actor.scope_for(PLAN).org:
+            raise Forbidden(
+                "An organisation-wide scale needs organisation access", code="access.denied"
+            )
+    else:
+        _school(actor, PLAN, s.school_id)
+    return s
+
+
+@router.patch("/scales/{scale_id}", dependencies=[require(PLAN)])
+async def edit_scale(
+    scale_id: uuid.UUID, body: ScalePatch, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Renames a scale or changes its bands. Bands are locked once a plan using the scale has
+    published results, so a printed report card never disagrees with the system."""
+    not_during_support(actor)
+    s = await _scale(db, actor, scale_id)
+    if body.bands is not None:
+        bands = [
+            {"grade": b.grade, "from": b.from_, "to": b.to, "remark": b.remark} for b in body.bands
+        ]
+        engine.check_bands(bands)
+        published = (
+            await db.execute(
+                select(AssessmentPlan.id).where(
+                    AssessmentPlan.scale_id == s.id, AssessmentPlan.published_at.is_not(None)
+                )
+            )
+        ).first()
+        if published is not None:
+            raise Conflict(
+                "Results using this scale are published; make a new scale instead",
+                code="exams.scale_in_use",
+            )
+        s.bands = bands
+    if body.name is not None:
+        s.name = body.name
+    s.updated_by = actor.account_id
+    await db.flush()
+    await audit(db, "exams.scale.changed", target_type="grade_scale", target_id=s.id)
+    return service.scale_out(s)
+
+
+@router.delete("/scales/{scale_id}", status_code=204, dependencies=[require(PLAN)])
+async def delete_scale(scale_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> Response:
+    not_during_support(actor)
+    s = await _scale(db, actor, scale_id)
+    used = (
+        await db.execute(select(AssessmentPlan.id).where(AssessmentPlan.scale_id == s.id))
+    ).first()
+    if used is not None:
+        raise Conflict("An exam plan uses this scale", code="exams.scale_in_use")
+    await db.delete(s)
+    await audit(db, "exams.scale.deleted", target_type="grade_scale", target_id=s.id)
+    return Response(status_code=204)
 
 
 # Plans ----------------------------------------------------------------------------------
@@ -257,6 +329,135 @@ async def save_marks(
         db, sheet, comp, section, [m.model_dump() for m in body.marks], today(), actor.account_id
     )
     return {"saved": n, **await service.sheet_out(db, sheet, comp, section, today())}
+
+
+def _n(d: Decimal) -> str:
+    """80.00 as 80, 12.50 as 12.5."""
+    return f"{d.normalize():f}"
+
+
+SHEET_HEADER = ["roll_number", "admission_number", "name", "marks", "absent", "remark"]
+YES = {"y", "yes", "ab", "abs", "absent", "a", "true", "1"}
+
+
+@router.get("/sheets/{sheet_id}/download", dependencies=[require(ENTER)])
+async def download_sheet(
+    sheet_id: uuid.UUID,
+    actor: CurrentActor,
+    db: TenantDB,
+    format: Literal["xlsx", "csv"] = "xlsx",
+) -> Response:
+    """The sheet's pupils with any marks so far, to fill in offline and upload back."""
+    sheet, comp, section = await _sheet(db, sheet_id)
+    await _may_enter(db, actor, section, sheet.subject_id)
+    people = await service.takers(db, section, sheet.subject_id, today())
+    entries = {
+        e.student_id: e
+        for e in (
+            await db.execute(select(MarkEntry).where(MarkEntry.sheet_id == sheet.id))
+        ).scalars()
+    }
+    rows = []
+    for st, p, e in sorted(people, key=lambda x: (x[2].roll_number or 999, x[1].first_name)):
+        m = entries.get(st.id)
+        rows.append(
+            [
+                e.roll_number,
+                st.admission_number,
+                full_name(p),
+                float(m.marks) if m and m.marks is not None else None,
+                "AB" if m and m.absent else "",
+                m.remark if m and m.remark else "",
+            ]
+        )
+    header = [*SHEET_HEADER[:3], f"marks (out of {_n(comp.max_marks)})", *SHEET_HEADER[4:]]
+    return sheets.download(header, rows, f"marks-{comp.code}-{section.name}", format, comp.code)
+
+
+@router.post("/sheets/{sheet_id}/upload", dependencies=[require(ENTER)])
+async def upload_sheet(
+    sheet_id: uuid.UUID,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    check_only: bool = True,
+) -> dict[str, Any]:
+    """Marks from an Excel or CSV file (the downloaded sheet, filled in). Pupils are matched
+    by admission number. Every row is checked first; with check_only false the marks are
+    saved only if no row has a problem. Blank marks leave a pupil as they were."""
+    not_during_support(actor)
+    sheet, comp, section = await _sheet(db, sheet_id)
+    await _may_enter(db, actor, section, sheet.subject_id)
+    raw = await request.body()
+    rows = sheets.read_rows(raw)
+    if not rows:
+        raise ValidationFailed("The file is empty", code="sheets.empty")
+    head = [h.strip().lower() for h in rows[0]]
+
+    def col(name: str) -> int | None:
+        return next((i for i, h in enumerate(head) if h.startswith(name)), None)
+
+    c_adm, c_marks, c_abs, c_rem = col("admission"), col("marks"), col("absent"), col("remark")
+    if c_adm is None or c_marks is None:
+        raise ValidationFailed(
+            "The first row must have admission_number and marks columns",
+            code="sheets.columns",
+        )
+    by_number = {
+        st.admission_number.strip().lower(): st
+        for st, _, _ in await service.takers(db, section, sheet.subject_id, today())
+    }
+
+    def cell(r: list[str], i: int | None) -> str:
+        return r[i].strip() if i is not None and i < len(r) else ""
+
+    marks, errors, seen = [], [], set()
+    for line, r in enumerate(rows[1:], start=2):
+        number = cell(r, c_adm).lower()
+        if not number:
+            continue
+        st = by_number.get(number)
+        if st is None:
+            errors.append({"row": line, "problem": f"{cell(r, c_adm)} isn't in this sheet"})
+            continue
+        if st.id in seen:
+            errors.append({"row": line, "problem": f"{cell(r, c_adm)} appears twice"})
+            continue
+        seen.add(st.id)
+        text, absent = cell(r, c_marks), cell(r, c_abs).lower() in YES
+        if text.lower() in YES:
+            text, absent = "", True
+        value: Decimal | None = None
+        if text:
+            try:
+                value = Decimal(text)
+            except ArithmeticError:
+                errors.append({"row": line, "problem": f"marks '{text}' isn't a number"})
+                continue
+            if value < 0 or value > comp.max_marks:
+                errors.append({"row": line, "problem": f"marks run from 0 to {_n(comp.max_marks)}"})
+                continue
+            if absent:
+                errors.append({"row": line, "problem": "give marks or absent, not both"})
+                continue
+        if value is None and not absent:
+            continue
+        marks.append(
+            {
+                "student_id": st.id,
+                "marks": value,
+                "absent": absent,
+                "exempt": False,
+                "remark": cell(r, c_rem)[:200] or None,
+            }
+        )
+    out: dict[str, Any] = {"rows": len(marks), "errors": errors[:200], "saved": 0}
+    if errors or check_only or not marks:
+        return out
+    out["saved"] = await service.save_marks(
+        db, sheet, comp, section, marks, today(), actor.account_id
+    )
+    return out
 
 
 @router.post("/sheets/{sheet_id}/submit", dependencies=[require(ENTER)])
@@ -391,6 +592,128 @@ async def set_remark(
     return service.result_out(r) | {"remark": r.remark}
 
 
+class SupplementaryIn(BaseModel):
+    subject: str = Field(min_length=1, max_length=20)
+    marks: Decimal | None = Field(default=None, ge=0, le=1000)
+    max_marks: Decimal = Field(default=Decimal(100), gt=0, le=1000)
+    absent: bool = False
+
+
+@router.get("/plans/{plan_id}/supplementary", dependencies=[require(READ)])
+async def supplementary_list(
+    plan_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    """Pupils sitting a supplementary exam, with the subjects they didn't pass and any
+    supplementary marks so far."""
+    plan = await _plan(db, actor, plan_id, READ, whole_school=False)
+    scope = actor.scope_for(READ)
+    rows = [
+        r
+        for r in (
+            await db.execute(
+                select(ExamResult).where(
+                    ExamResult.plan_id == plan.id,
+                    ExamResult.result.in_(("supplementary", "supp_passed", "fail")),
+                )
+            )
+        ).scalars()
+        if scope.covers_section(plan.school_id, r.section_id)
+    ]
+    entries: dict[uuid.UUID, dict[str, Any]] = {}
+    for m in (
+        await db.execute(select(SupplementaryMark).where(SupplementaryMark.plan_id == plan.id))
+    ).scalars():
+        entries.setdefault(m.student_id, {})[m.subject] = {
+            "marks": str(m.marks) if m.marks is not None else None,
+            "max_marks": str(m.max_marks),
+            "absent": m.absent,
+        }
+    items = []
+    for r in rows:
+        if r.result == "fail" and r.student_id not in entries:
+            continue  # failed outright, no supplementary
+        items.append(
+            {
+                **service.result_out(r),
+                "failed": [s["subject"] for s in r.subjects if not s.get("passed")],
+                "entries": entries.get(r.student_id, {}),
+            }
+        )
+    return {"items": items}
+
+
+@router.put("/plans/{plan_id}/students/{student_id}/supplementary", dependencies=[require(APPROVE)])
+async def put_supplementary(
+    plan_id: uuid.UUID,
+    student_id: uuid.UUID,
+    body: SupplementaryIn,
+    actor: CurrentActor,
+    db: TenantDB,
+) -> dict[str, Any]:
+    """Records a supplementary exam in a subject the pupil didn't pass, then works out their
+    result again."""
+    not_during_support(actor)
+    plan = await _plan(db, actor, plan_id, APPROVE, whole_school=False)
+    r = (
+        await db.execute(
+            select(ExamResult).where(
+                ExamResult.plan_id == plan.id, ExamResult.student_id == student_id
+            )
+        )
+    ).scalar_one_or_none()
+    if r is None or not actor.scope_for(APPROVE).covers_section(plan.school_id, r.section_id):
+        raise NotFound(code="record.not_found")
+    if r.result not in ("supplementary", "supp_passed", "fail"):
+        raise Conflict("This pupil has no supplementary exam", code="exams.no_supplementary")
+    failed = {s["subject"] for s in r.subjects if not s.get("passed")}
+    if body.subject not in failed:
+        raise ValidationFailed(
+            "A supplementary exam is only for a subject not passed", code="exams.not_failed"
+        )
+    if (body.marks is None) == (not body.absent):
+        raise ValidationFailed("Give marks or absent", code="exams.marks_and_absent")
+    if body.marks is not None and body.marks > body.max_marks:
+        raise ValidationFailed(
+            f"Marks run from 0 to {_n(body.max_marks)}", code="exams.marks_range"
+        )
+    row = (
+        await db.execute(
+            select(SupplementaryMark).where(
+                SupplementaryMark.plan_id == plan.id,
+                SupplementaryMark.student_id == student_id,
+                SupplementaryMark.subject == body.subject,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = SupplementaryMark(
+            id=uuid7(),
+            org_id=plan.org_id,
+            school_id=plan.school_id,
+            plan_id=plan.id,
+            student_id=student_id,
+            subject=body.subject,
+            max_marks=body.max_marks,
+            created_by=actor.account_id,
+        )
+        db.add(row)
+    row.marks, row.max_marks, row.absent = body.marks, body.max_marks, body.absent
+    row.updated_by = actor.account_id
+    await db.flush()
+    await audit(
+        db,
+        "exams.supplementary.recorded",
+        target_type="student",
+        target_id=student_id,
+        changes={"subject": body.subject, "marks": str(body.marks), "absent": body.absent},
+    )
+    section = await db.get(Section, r.section_id)
+    assert section is not None
+    await service.compute(db, plan, [section], today())
+    await db.refresh(r)
+    return service.result_out(r)
+
+
 @router.post("/plans/{plan_id}/publish", dependencies=[require(PUBLISH)])
 async def publish(plan_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
     not_during_support(actor)
@@ -426,13 +749,11 @@ async def export(
     actor: CurrentActor,
     db: TenantDB,
     board: Literal["cbse", "cisce", "state"] = "cbse",
+    format: Literal["csv", "xlsx"] = "csv",
 ) -> Response:
     plan = await _plan(db, actor, plan_id, PUBLISH)
-    return Response(
-        await service.export_csv(db, plan, board),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="marks-{board}.csv"'},
-    )
+    header, rows = await service.export_table(db, plan, board)
+    return sheets.download(header, rows, f"marks-{board}", format, board.upper())
 
 
 # Progress card --------------------------------------------------------------------------

@@ -519,3 +519,72 @@ async def promote(
             changes={"to_year": str(to_year.id), **counts},
         )
     return {"dry_run": dry_run, "counts": counts, "unplaced": unplaced}
+
+
+TC_LINES = (
+    ("Name of the pupil", "name"),
+    ("Mother's name", "mother_name"),
+    ("Father's name", "father_name"),
+    ("Guardian's name", "guardian_name"),
+    ("Nationality", "nationality"),
+    ("Social category", "social_category"),
+    ("Date of birth", "birth_date"),
+    ("Date of birth in words", "birth_date_in_words"),
+    ("Admission number", "admission_number"),
+    ("Date of first admission", "first_admitted_on"),
+    ("Class at first admission", "first_admitted_class"),
+    ("Class last studied", "last_class"),
+    ("Result of the last exam", "last_result"),
+    ("Subjects studied", "subjects"),
+    ("Qualified for promotion", "qualified_for_promotion"),
+    ("School days attended", "days_attended"),
+    ("All dues paid", "all_dues_paid"),
+    ("Games and activities", "games_and_activities"),
+    ("General conduct", "conduct"),
+    ("Date of application", "applied_on"),
+    ("Date of leaving", "left_on"),
+    ("Reason for leaving", "reason_for_leaving"),
+    ("PEN", "pen"),
+    ("APAAR ID", "apaar_id"),
+    ("Remarks", "remarks"),
+)
+
+
+def _dmy(v: Any) -> Any:
+    if isinstance(v, str) and len(v) == 10 and v[4] == "-" and v[7] == "-":
+        return f"{v[8:]}/{v[5:7]}/{v[:4]}"
+    return v
+
+
+async def tc_pdf(db: AsyncSession, tc: TransferCertificate) -> bytes:
+    """The certificate to print and sign. The signatures are the school's to add by hand."""
+    from app.core.pdf import text_pdf
+    from app.modules.platform.logo import logo_image
+
+    school = await db.get(School, tc.school_id)
+    assert school is not None
+    f = tc.fields
+    lines: list[tuple[str, int, bool]] = [
+        (str(school.name.get("en") or next(iter(school.name.values()), "")), 16, True),
+        ("TRANSFER CERTIFICATE" + (f"  (DUPLICATE {tc.copy})" if tc.copy else ""), 13, True),
+        (f"TC No. {tc.serial_number}     Issued on {_dmy(tc.issued_on.isoformat())}", 10, False),
+        ("", 6, False),
+    ]
+    if tc.status == "cancelled":
+        lines.append(("CANCELLED: " + (tc.cancel_reason or ""), 11, True))
+    for n, (label, key) in enumerate(TC_LINES, start=1):
+        v = f.get(key)
+        if isinstance(v, list):
+            v = ", ".join(str(x) for x in v)
+        if isinstance(v, str):
+            v = _dmy(v.replace("_", " ") if key in ("qualified_for_promotion",) else v)
+        lines.append((f"{n}. {label}: {v if v not in (None, '') else '-'}", 10, False))
+    lines += [
+        ("", 14, False),
+        (
+            "Prepared by ____________      Checked by ____________      Principal ____________",
+            10,
+            False,
+        ),
+    ]
+    return text_pdf(lines, title=f"TC {tc.serial_number}", logo=await logo_image(db, school))
