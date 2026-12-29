@@ -13,7 +13,7 @@ from app.modules.academic.models import AcademicYear, SchoolClass, Section
 from app.modules.access.actor import CurrentActor, self_only
 from app.modules.identity.models import Person
 from app.modules.people import guardians, students
-from app.modules.people.models import Enrolment, Guardian, Student, StudentGuardian
+from app.modules.people.models import Enrolment, Guardian, StaffProfile, Student, StudentGuardian
 from app.modules.platform import logo
 from app.modules.platform.models import School
 
@@ -68,9 +68,20 @@ async def _my_school_ids(db: TenantDB, actor: CurrentActor) -> set[uuid.UUID] | 
     scope = actor.scope_for("platform.school.read")
     if scope.org:
         return None
+    # A staff member's own school, even before any role is given
+    own = set(
+        (
+            await db.execute(
+                select(StaffProfile.main_school_id).where(
+                    StaffProfile.account_id == actor.account_id
+                )
+            )
+        ).scalars()
+    )
     return (
         set(scope.schools)
         | set(scope.section_schools)
+        | own
         | await guardians.child_schools(db, actor.account_id)
     )
 

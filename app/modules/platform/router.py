@@ -32,7 +32,8 @@ async def list_schools(
     query = SchoolRepository(db).query()
     scope = actor.scope_for("platform.school.read")
     if not scope.org:
-        query = query.where(School.id.in_(scope.schools))
+        # A class or subject teacher sees the schools of the sections they teach
+        query = query.where(School.id.in_(scope.schools | scope.section_schools))
     stmt = paginate(query, School.id, cursor, limit)
     rows = list((await db.execute(stmt)).scalars().all())
     rows, next_cursor = page_from_rows(rows, limit, lambda s: s.id)
@@ -96,7 +97,10 @@ def _school_detail(s: School, custom: dict[str, object] | None = None) -> School
 
 async def _school_in_scope(db: TenantDB, actor: Actor, school_id: uuid.UUID, code: str) -> School:
     school = await db.get(School, school_id)
-    if school is None or not actor.scope_for(code).covers_school(school.id):
+    scope = actor.scope_for(code)
+    # Reading a school's profile is open to anyone who works in part of it; changing it is not
+    allowed = scope.touches_school if code == "platform.school.read" else scope.covers_school
+    if school is None or not allowed(school.id):
         raise NotFound(code="platform.school_not_found")
     return school
 
