@@ -1,4 +1,4 @@
-"""ClassHive API entry point."""
+"""SkoolHaus API entry point."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -49,7 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
 
     app = FastAPI(
-        title="ClassHive API",
+        title="SkoolHaus API",
         version="0.1.0",
         lifespan=lifespan,
         docs_url=None if settings.app_env == "production" else "/docs",
@@ -68,6 +68,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Idempotency-Key",
             "X-Request-Id",
             "X-School-Id",
+            "X-SkoolHaus-Client",
+            "X-ClassHive-Client",
             "If-None-Match",
         ],
         expose_headers=["X-Request-Id", "ETag"],

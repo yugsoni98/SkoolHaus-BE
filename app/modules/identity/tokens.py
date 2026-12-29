@@ -14,7 +14,7 @@ from app.core.config import get_settings
 from app.core.http.errors import NotAuthenticated
 from app.modules.identity.keys import key_ring
 
-AUDIENCE = "classhive-api"
+AUDIENCE = "skoolhaus-api"
 
 
 @dataclass(frozen=True)

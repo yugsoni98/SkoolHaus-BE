@@ -1,4 +1,4 @@
-"""Senders for each channel. A school brings its own provider account; ClassHive never
+"""Senders for each channel. A school brings its own provider account; SkoolHaus never
 sends through an account of its own.
 
 - whatsapp/meta: WhatsApp Cloud API, a template message to /{phone-number-id}/messages

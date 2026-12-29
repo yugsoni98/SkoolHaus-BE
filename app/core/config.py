@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     jwt_private_key_pem: str = ""
     jwt_previous_public_keys_pem: list[str] = []
     jwt_key_file: str = ".keys/jwt_ed25519.pem"
-    jwt_issuer: str = "classhive"
+    jwt_issuer: str = "skoolhaus"
     operator_token_minutes: int = 30
     platform_ops_ip_allowlist: list[str] = []  # CIDRs; required in production
     access_token_minutes: int = 15

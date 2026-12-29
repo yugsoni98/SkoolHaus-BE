@@ -26,11 +26,11 @@ async def get_operator(request: Request) -> service.OperatorClaims:
     if await is_revoked(claims.session_id):
         raise NotAuthenticated("You have been signed out", code="auth.session_revoked")
     if not service.ip_allowed(request.client.host if request.client else None):
-        raise NotAuthenticated("Sign in from a ClassHive support network", code="ops.ip_refused")
+        raise NotAuthenticated("Sign in from a SkoolHaus support network", code="ops.ip_refused")
     return claims
 
 
-get_operator.__classhive_guard__ = True  # type: ignore[attr-defined]
+get_operator.__skoolhaus_guard__ = True  # type: ignore[attr-defined]
 Operator = Annotated[service.OperatorClaims, Depends(get_operator)]
 
 

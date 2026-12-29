@@ -39,7 +39,7 @@ class UnguardedRoute(RuntimeError):
 
 def _guarded(dependant: object) -> bool:
     for dep in getattr(dependant, "dependencies", []):
-        if getattr(dep.call, "__classhive_guard__", False) or _guarded(dep):
+        if getattr(dep.call, "__skoolhaus_guard__", False) or _guarded(dep):
             return True
     return False
 

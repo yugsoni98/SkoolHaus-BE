@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.modules.identity.models import Credential
 
-ISSUER = "ClassHive"
+ISSUER = "SkoolHaus"
 
 
 def _fernet() -> Fernet:

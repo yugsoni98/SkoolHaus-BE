@@ -113,8 +113,8 @@ def require(*codes: str) -> Any:
         if missing:
             raise Forbidden(details={"missing": missing})
 
-    _check.__classhive_guard__ = True  # type: ignore[attr-defined]
-    _check.__classhive_codes__ = codes  # type: ignore[attr-defined]
+    _check.__skoolhaus_guard__ = True  # type: ignore[attr-defined]
+    _check.__skoolhaus_codes__ = codes  # type: ignore[attr-defined]
     return Depends(_check)
 
 
@@ -131,7 +131,7 @@ def self_only(*, setup_ok: bool = False, not_in_support: bool = False) -> Any:
         if not_in_support and supported_by is not None:
             raise Forbidden("Not allowed while supporting a school", code="auth.not_during_support")
 
-    _check.__classhive_guard__ = True  # type: ignore[attr-defined]
+    _check.__skoolhaus_guard__ = True  # type: ignore[attr-defined]
     return Depends(_check)
 
 

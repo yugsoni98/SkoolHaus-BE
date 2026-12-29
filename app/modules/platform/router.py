@@ -6,11 +6,11 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 
 from app.core.http.deps import TenantDB
-from app.core.http.errors import Conflict, Forbidden, NotFound
+from app.core.http.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.core.http.pagination import Page, page_from_rows, paginate
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require, self_only
 from app.modules.audit.writer import audit
-from app.modules.platform import custom_fields, service, settings_store
+from app.modules.platform import custom_fields, logo, service, settings_store
 from app.modules.platform.lists import STATES
 from app.modules.platform.models import CustomFieldDefinition, Language, Organisation, School
 from app.modules.platform.profile import Branding, SchoolDetailOut, SchoolPatch, translatable
@@ -127,10 +127,72 @@ async def patch_school(
     not_during_support(actor)
     school = await _school_in_scope(db, actor, school_id, "platform.school.manage")
     changes = body.model_dump(exclude_unset=True, mode="json", exclude={"custom"})
+    if "branding" in changes:
+        # The logo files are set only by the logo upload, never by a patch
+        kept = {k: (school.branding or {}).get(k) for k in ("logo_key", "icon_key")}
+        changes["branding"] = {**(changes["branding"] or {}), **kept}
     if body.custom is not None:
         defs = await custom_fields.definitions(db, "school")
         changes["custom"] = custom_fields.validate_values(defs, body.custom, school.custom or {})
     await service.update_school(db, school, changes, actor.account_id)
+    return await _detail_for(db, actor, school)
+
+
+@router.put(
+    "/schools/{school_id}/logo",
+    response_model=SchoolDetailOut,
+    dependencies=[require("platform.school.manage")],
+)
+async def put_school_logo(
+    school_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
+) -> SchoolDetailOut:
+    """The logo is the raw request body: a PNG or JPEG of up to 1 MB."""
+    not_during_support(actor)
+    school = await _school_in_scope(db, actor, school_id, "platform.school.manage")
+    declared = int(request.headers.get("content-length") or 0)
+    if declared > logo.MAX_BYTES:
+        raise ValidationFailed("The logo can be up to 1 MB", code="file.too_large")
+    data, size = bytearray(), 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > logo.MAX_BYTES:
+            raise ValidationFailed("The logo can be up to 1 MB", code="file.too_large")
+        data += chunk
+    before = (school.branding or {}).get("logo_key")
+    row = await logo.save_logo(db, school, bytes(data), actor.account_id)
+    await audit(
+        db,
+        "platform.school.logo_changed",
+        target_type="school",
+        target_id=school.id,
+        changes={"before": before, "after": str(row.id)},
+    )
+    return await _detail_for(db, actor, school)
+
+
+@router.delete(
+    "/schools/{school_id}/logo",
+    response_model=SchoolDetailOut,
+    dependencies=[require("platform.school.manage")],
+)
+async def delete_school_logo(
+    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> SchoolDetailOut:
+    not_during_support(actor)
+    school = await _school_in_scope(db, actor, school_id, "platform.school.manage")
+    branding = dict(school.branding or {})
+    before = branding.pop("logo_key", None)
+    if before:
+        school.branding = branding
+        school.updated_by = actor.account_id
+        await db.flush()
+        await audit(
+            db,
+            "platform.school.logo_changed",
+            target_type="school",
+            target_id=school.id,
+            changes={"before": before, "after": None},
+        )
     return await _detail_for(db, actor, school)
 
 

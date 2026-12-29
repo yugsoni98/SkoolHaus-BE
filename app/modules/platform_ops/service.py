@@ -35,7 +35,7 @@ from app.modules.identity.sessions import ClientInfo, IssuedTokens, revoke_sessi
 from app.modules.platform.models import Organisation
 from app.modules.platform_ops.models import PlatformOperator
 
-OPS_AUDIENCE = "classhive-ops"
+OPS_AUDIENCE = "skoolhaus-ops"
 LOGIN_FAILED = "Those details don't match"
 WINDOW_15M = 15 * 60
 
@@ -133,7 +133,7 @@ async def operator_sign_in(
 ) -> PlatformOperator:
     if not ip_allowed(ip):
         await security_event("operator_sign_in_refused_ip", email)
-        raise Forbidden("Sign in from a ClassHive support network", code="ops.ip_refused")
+        raise Forbidden("Sign in from a SkoolHaus support network", code="ops.ip_refused")
     email = normalise_email(email)
     fail_key = f"rl:ops_fail:{email}"
     await ratelimit.check(fail_key, 5, WINDOW_15M)

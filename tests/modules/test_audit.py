@@ -17,7 +17,7 @@ from tests.access_helpers import make_member, make_org_setup
 from tests.factories import make_org
 from tests.identity_helpers import PASSWORD, bearer, make_staff, token_for
 
-MOBILE = {"X-ClassHive-Client": "mobile"}
+MOBILE = {"X-SkoolHaus-Client": "mobile"}
 
 
 async def _rows(org_id: uuid.UUID) -> list[dict[str, object]]:

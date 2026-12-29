@@ -16,7 +16,7 @@ from app.core.events.handlers import QUEUES
 
 settings = get_settings()
 
-celery_app = Celery("classhive", broker=settings.celery_broker_url)
+celery_app = Celery("skoolhaus", broker=settings.celery_broker_url)
 celery_app.conf.update(
     task_serializer="json",
     accept_content=["json"],

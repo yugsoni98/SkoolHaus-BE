@@ -17,7 +17,7 @@ from tests.identity_helpers import bearer, token_for
 def _required(dependant: object) -> tuple[str, ...]:
     codes: tuple[str, ...] = ()
     for dep in getattr(dependant, "dependencies", []):
-        codes += getattr(dep.call, "__classhive_codes__", ()) + _required(dep)
+        codes += getattr(dep.call, "__skoolhaus_codes__", ()) + _required(dep)
     return codes
 
 

@@ -1,7 +1,7 @@
 """Message templates. A body names its values as {{student}}, {{date}} and so on.
 
 - SMS: India's DLT system needs the exact registered text, with each value written
-  {#var#}. ClassHive keeps the named form and gives the registered form back to copy into
+  {#var#}. SkoolHaus keeps the named form and gives the registered form back to copy into
   the DLT portal. At most five values of up to 30 characters each.
 - WhatsApp: an approved template takes its values by position, {{1}}, {{2}} and so on, in
   the order they appear in the body here.

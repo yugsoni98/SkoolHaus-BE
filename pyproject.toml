@@ -1,7 +1,7 @@
 [project]
 name = "educore"
 version = "0.1.0"
-description = "ClassHive school ERP backend"
+description = "SkoolHaus school ERP backend"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
@@ -29,7 +29,7 @@ dependencies = [
     "uvicorn[standard]>=0.58.0",
 ]
 
-[project.entry-points."classhive.modules"]
+[project.entry-points."skoolhaus.modules"]
 # Add-on packages register their manifests here, e.g.
 # mymodule = "mymodule.manifest:manifest"
 

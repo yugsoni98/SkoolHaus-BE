@@ -3,7 +3,7 @@ from httpx import AsyncClient
 
 from tests.identity_helpers import PASSWORD, make_staff
 
-MOBILE = {"X-ClassHive-Client": "mobile"}
+MOBILE = {"X-SkoolHaus-Client": "mobile"}
 
 
 async def _signin(client: AsyncClient, phone: str) -> dict:
@@ -24,7 +24,7 @@ async def test_set_up_authenticator_then_sign_in_with_it_and_recovery_code(
     setup = await client.post("/api/v1/me/mfa/totp", headers=auth)
     assert setup.status_code == 200, setup.text
     secret = setup.json()["secret"]
-    assert setup.json()["otpauth_uri"].startswith("otpauth://totp/ClassHive")
+    assert setup.json()["otpauth_uri"].startswith("otpauth://totp/SkoolHaus")
     wrong = await client.post("/api/v1/me/mfa/totp/confirm", headers=auth, json={"code": "000000"})
     assert wrong.status_code == 422
     ok = await client.post(

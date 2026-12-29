@@ -37,6 +37,7 @@ from app.modules.exams.models import (
 from app.modules.identity.models import Person
 from app.modules.people.models import ElectiveChoice, Enrolment, Student
 from app.modules.people.students import full_name
+from app.modules.platform.logo import logo_image
 from app.modules.platform.models import School
 
 KINDS = ("theory", "practical", "internal")
@@ -651,7 +652,9 @@ async def report_card(db: AsyncSession, plan: AssessmentPlan, r: ExamResult) -> 
     if r.remark:
         lines.append((f"Remark: {r.remark}", 10, False))
     lines.append(("Computer-generated report card.", 8, False))
-    return text_pdf(lines, title=f"Report card {full_name(person)}")
+    return text_pdf(
+        lines, title=f"Report card {full_name(person)}", logo=await logo_image(db, school)
+    )
 
 
 async def export_csv(db: AsyncSession, plan: AssessmentPlan, board: str) -> str:

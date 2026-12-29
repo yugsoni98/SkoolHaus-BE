@@ -1,4 +1,4 @@
-# EduCore: ClassHive backend
+# EduCore: SkoolHaus backend (formerly ClassHive)
 
 Multi-tenant school ERP API for Indian schools (FastAPI, PostgreSQL with row-level security, Redis, Celery).
 Design: see the "ClassHive system design" and "ClassHive B0 foundation spec" docs.

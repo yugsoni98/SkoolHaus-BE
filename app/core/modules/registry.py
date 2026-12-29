@@ -28,7 +28,7 @@ def discover(enabled: Iterable[str]) -> list[ModuleManifest]:
     found: list[ModuleManifest] = []
     for key in enabled:
         found.append(_import(f"app.modules.{key}.manifest:manifest"))
-    for ep in entry_points(group="classhive.modules"):
+    for ep in entry_points(group="skoolhaus.modules"):
         found.append(ep.load())
     return found
 

@@ -18,7 +18,7 @@ manifest = ModuleManifest(
         PermissionDef("platform.custom_field.manage", "Add, change and retire custom fields"),
         PermissionDef(
             "platform.organisation.manage",
-            "Change organisation settings, such as ClassHive support access",
+            "Change organisation settings, such as SkoolHaus support access",
         ),
     ),
 )
