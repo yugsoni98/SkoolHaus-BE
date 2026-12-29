@@ -123,6 +123,9 @@ async def test_staff_leave_and_hr_corrections(client: AsyncClient) -> None:
         f"{T}/staff/leave/{ask.json()['id']}/decide", headers=hr, json={"approve": True}
     )
     assert ok.json()["status"] == "approved"
+    mine = (await client.get("/api/v1/me/attendance/staff-leave", headers=me)).json()["items"]
+    assert [x["status"] for x in mine] == ["approved"]
+    assert (await client.get("/api/v1/me/attendance/staff-leave", headers=hr)).json()["items"] == []
     days = (
         await client.get(
             f"{T}/staff/day", headers=hr, params={"school_id": str(setup.jaipur), "on": str(day)}

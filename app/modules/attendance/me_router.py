@@ -153,3 +153,24 @@ async def my_staff_leave(body: MyStaffLeaveIn, actor: CurrentActor, db: TenantDB
         db, staff, body.from_date, body.to_date, body.kind, body.reason, actor.account_id
     )
     return leave.leave_out(row)
+
+
+@router.get("/attendance/staff-leave", dependencies=[self_only()])
+async def my_staff_leave_list(actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    """A staff member's own leave requests, newest first."""
+    from app.modules.people.models import StaffProfile
+
+    staff = (
+        await db.execute(select(StaffProfile).where(StaffProfile.account_id == actor.account_id))
+    ).scalar_one_or_none()
+    if staff is None or not await module_on(db, staff.main_school_id, "attendance"):
+        return {"items": []}
+    rows = (
+        await db.execute(
+            select(LeaveRequest)
+            .where(LeaveRequest.staff_id == staff.id)
+            .order_by(LeaveRequest.from_date.desc())
+            .limit(20)
+        )
+    ).scalars()
+    return {"items": [leave.leave_out(x) for x in rows]}

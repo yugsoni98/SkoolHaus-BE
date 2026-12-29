@@ -3,7 +3,7 @@
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -66,6 +66,22 @@ async def my_fees(actor: CurrentActor, db: TenantDB) -> dict[str, object]:
             }
         )
     return {"items": items}
+
+
+@router.get("/fees/payments/{payment_id}/receipt.pdf", dependencies=[self_only()])
+async def my_receipt(payment_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> Response:
+    """The receipt of a payment made for one of the guardian's own children."""
+    pay = await db.get(Payment, payment_id)
+    mine = {s.id for s, _ in await _children(db, actor.account_id)}
+    if pay is None or pay.student_id not in mine or pay.status == "bounced":
+        raise NotFound(code="record.not_found")
+    return Response(
+        await payments.receipt_pdf(db, pay),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{pay.receipt_number.replace("/", "-")}.pdf"'
+        },
+    )
 
 
 class MyOrderIn(BaseModel):
