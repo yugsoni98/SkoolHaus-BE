@@ -24,7 +24,11 @@ def upgrade() -> None:
         "data_request",
         *tenant_cols(),
         sa.Column(
-            "student_id", U, sa.ForeignKey("student.id", ondelete="CASCADE"), nullable=False, index=True
+            "student_id",
+            U,
+            sa.ForeignKey("student.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
         ),
         sa.Column("account_id", U, sa.ForeignKey("user_account.id"), nullable=False, index=True),
         sa.Column("kind", sa.String(12), nullable=False),
