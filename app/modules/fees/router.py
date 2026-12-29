@@ -1,18 +1,22 @@
 """/api/v1/fees: heads, structures, concessions, invoices, payments and reports."""
 
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import Select, func, select
 
 from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound, ValidationFailed
+from app.core.http.pagination import page_from_rows, paginate
 from app.modules.academic.models import AcademicYear
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.fees import (
+    autopay,
+    bank,
     concessions,
     invoices,
     ledger,
@@ -26,6 +30,7 @@ from app.modules.fees import (
 from app.modules.fees.models import (
     Concession,
     FeeHead,
+    FeeMandate,
     FeeRefund,
     FeeStructure,
     GatewayAccount,
@@ -52,6 +57,7 @@ from app.modules.platform import settings_store
 router = APIRouter()
 
 S_R, S_W, S_A = "fees.structure.read", "fees.structure.manage", "fees.structure.approve"
+IST = ZoneInfo("Asia/Kolkata")
 I_R, I_G = "fees.invoice.read", "fees.invoice.generate"
 P_C, P_R = "fees.payment.collect", "fees.payment.refund"
 C_Q, C_A = "fees.concession.request", "fees.concession.approve"
@@ -64,6 +70,13 @@ async def fees_settings(
         db, request.app.state.registry, actor.org_id, school_id, "fees"
     )
     return s
+
+
+async def _page(
+    db: TenantDB, stmt: Select[Any], id_column: Any, cursor: str | None, limit: int
+) -> tuple[list[Any], str | None]:
+    rows = list((await db.execute(paginate(stmt, id_column, cursor, limit))).scalars())
+    return page_from_rows(rows, limit, lambda r: r.id)
 
 
 def _school(actor: Actor, code: str, school_id: uuid.UUID) -> None:
@@ -269,15 +282,72 @@ async def list_invoices(
     db: TenantDB,
     status: str | None = None,
     overdue: bool = False,
+    student_id: uuid.UUID | None = None,
+    cursor: str | None = None,
+    limit: int = 200,
 ) -> dict[str, object]:
+    """One page of a school's invoices, oldest first. Follow next_cursor for the rest."""
     _school(actor, I_R, school_id)
     stmt = select(Invoice).where(Invoice.school_id == school_id)
     if status:
         stmt = stmt.where(Invoice.status == status)
     if overdue:
         stmt = stmt.where(Invoice.status.in_(("open", "part_paid")), Invoice.due_on < date.today())
-    rows = (await db.execute(stmt.order_by(Invoice.due_on, Invoice.number).limit(500))).scalars()
-    return {"items": [invoices.invoice_out(i) for i in rows]}
+    if student_id:
+        stmt = stmt.where(Invoice.student_id == student_id)
+    rows, nxt = await _page(db, stmt, Invoice.id, cursor, limit)
+    return {"items": [invoices.invoice_out(i) for i in rows], "next_cursor": nxt}
+
+
+@router.get("/student-totals", dependencies=[require(I_R)])
+async def student_totals(
+    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    """Billed, paid and due for every student of the school, added up in the database, so a
+    school of any size gets its totals in one call."""
+    _school(actor, I_R, school_id)
+    billed = Invoice.gross - Invoice.concession + Invoice.late_fee
+    rows = await db.execute(
+        select(
+            Invoice.student_id,
+            func.sum(billed),
+            func.sum(Invoice.paid),
+            func.sum(billed - Invoice.paid),
+        )
+        .where(Invoice.school_id == school_id, Invoice.status != "cancelled")
+        .group_by(Invoice.student_id)
+    )
+    return {
+        "items": [
+            {"student_id": str(sid), "billed": int(b or 0), "paid": int(p or 0), "due": int(d or 0)}
+            for sid, b, p, d in rows.all()
+        ]
+    }
+
+
+@router.get("/due-by-month", dependencies=[require(I_R)])
+async def due_by_month(
+    school_id: uuid.UUID, start: date, end: date, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    """What was billed for each month between two dates, by due date, for the dashboard."""
+    _school(actor, I_R, school_id)
+    if end < start or (end - start).days > 800:
+        raise ValidationFailed("Pick up to about two years, start first", code="fees.range")
+    month = func.date_trunc("month", Invoice.due_on)
+    rows = await db.execute(
+        select(month, func.sum(Invoice.gross - Invoice.concession))
+        .where(
+            Invoice.school_id == school_id,
+            Invoice.status != "cancelled",
+            Invoice.due_on >= start,
+            Invoice.due_on <= end,
+        )
+        .group_by(month)
+        .order_by(month)
+    )
+    return {
+        "items": [{"month": m.date().isoformat()[:7], "billed": int(v or 0)} for m, v in rows.all()]
+    }
 
 
 @router.get("/students/{student_id}/account", dependencies=[require(I_R)])
@@ -376,15 +446,27 @@ async def list_payments(
     db: TenantDB,
     on: date | None = None,
     status: str | None = None,
+    start: date | None = None,
+    end: date | None = None,
+    method: str | None = None,
+    cursor: str | None = None,
+    limit: int = 200,
 ) -> dict[str, object]:
+    """One page of receipts, oldest first. Follow next_cursor for the rest."""
     _school(actor, I_R, school_id)
     stmt = select(Payment).where(Payment.school_id == school_id)
     if on:
         stmt = stmt.where(Payment.received_on == on)
+    if start:
+        stmt = stmt.where(Payment.received_on >= start)
+    if end:
+        stmt = stmt.where(Payment.received_on <= end)
     if status:
         stmt = stmt.where(Payment.status == status)
-    rows = await db.execute(stmt.order_by(Payment.received_on, Payment.receipt_number).limit(500))
-    return {"items": [payments.payment_out(p) for p in rows.scalars()]}
+    if method:
+        stmt = stmt.where(Payment.method == method)
+    rows, nxt = await _page(db, stmt, Payment.id, cursor, limit)
+    return {"items": [payments.payment_out(p) for p in rows], "next_cursor": nxt}
 
 
 @router.get("/payments/{payment_id}", dependencies=[require(I_R)])
@@ -502,16 +584,34 @@ async def refund_payment(
 
 @router.get("/refunds", dependencies=[require(I_R)])
 async def list_refunds(
-    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+    school_id: uuid.UUID,
+    actor: CurrentActor,
+    db: TenantDB,
+    cursor: str | None = None,
+    limit: int = 200,
 ) -> dict[str, object]:
+    """One page of refunds, oldest first, each with the receipt it came from."""
     _school(actor, I_R, school_id)
-    rows = await db.execute(
-        select(FeeRefund)
-        .where(FeeRefund.school_id == school_id)
-        .order_by(FeeRefund.created_at.desc())
-        .limit(500)
+    rows, nxt = await _page(
+        db, select(FeeRefund).where(FeeRefund.school_id == school_id), FeeRefund.id, cursor, limit
     )
-    return {"items": [online.refund_out(r) for r in rows.scalars()]}
+    pays = {
+        p.id: p
+        for p in (
+            await db.execute(select(Payment).where(Payment.id.in_([r.payment_id for r in rows])))
+        ).scalars()
+    }
+    out = []
+    for r in rows:
+        p = pays.get(r.payment_id)
+        out.append(
+            {
+                **online.refund_out(r),
+                "receipt_number": p.receipt_number if p else None,
+                "student_id": str(p.student_id) if p else None,
+            }
+        )
+    return {"items": out, "next_cursor": nxt}
 
 
 # Year end and reconciliation ----------------------------------------------------------
@@ -569,14 +669,19 @@ def _issue_out(r: ReconIssue) -> dict[str, Any]:
 
 @router.get("/recon-issues", dependencies=[require(I_R)])
 async def list_issues(
-    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB, open_only: bool = True
+    school_id: uuid.UUID,
+    actor: CurrentActor,
+    db: TenantDB,
+    open_only: bool = True,
+    cursor: str | None = None,
+    limit: int = 200,
 ) -> dict[str, object]:
     _school(actor, I_R, school_id)
     stmt = select(ReconIssue).where(ReconIssue.school_id == school_id)
     if open_only:
         stmt = stmt.where(ReconIssue.resolved_at.is_(None))
-    rows = await db.execute(stmt.order_by(ReconIssue.on_date.desc()).limit(500))
-    return {"items": [_issue_out(r) for r in rows.scalars()]}
+    rows, nxt = await _page(db, stmt, ReconIssue.id, cursor, limit)
+    return {"items": [_issue_out(r) for r in rows], "next_cursor": nxt}
 
 
 @router.post("/recon-issues/{issue_id}/resolve", dependencies=[require(P_R)])
@@ -595,6 +700,76 @@ async def resolve_issue(
     row.updated_by = actor.account_id
     await db.flush()
     return _issue_out(row)
+
+
+@router.post("/bank-statement/match", dependencies=[require(I_R)])
+async def match_bank_statement(
+    school_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Pairs a bank statement (CSV, sent as the body) with the school's receipts. Changes
+    nothing; cheques it finds are cleared one by one with the usual button."""
+    _school(actor, I_R, school_id)
+    raw = await request.body()
+    return await bank.match(db, school_id, raw)
+
+
+# UPI AutoPay ----------------------------------------------------------------------------
+
+
+@router.get("/mandates", dependencies=[require(I_R)])
+async def list_mandates(
+    school_id: uuid.UUID,
+    actor: CurrentActor,
+    db: TenantDB,
+    cursor: str | None = None,
+    limit: int = 200,
+) -> dict[str, object]:
+    _school(actor, I_R, school_id)
+    rows, nxt = await _page(
+        db,
+        select(FeeMandate).where(FeeMandate.school_id == school_id),
+        FeeMandate.id,
+        cursor,
+        limit,
+    )
+    return {"items": [autopay.mandate_out(m) for m in rows], "next_cursor": nxt}
+
+
+@router.post("/mandates/{mandate_id}/cancel", dependencies=[require(G_M)])
+async def cancel_mandate(
+    mandate_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    m = await db.get(FeeMandate, mandate_id)
+    if m is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, G_M, m.school_id)
+    return autopay.mandate_out(await autopay.cancel(db, m, actor.account_id))
+
+
+@router.post("/autopay/run", dependencies=[require(G_M)])
+async def run_autopay(
+    school_id: uuid.UUID,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    on: date | None = None,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """The daily AutoPay run by hand: tells tomorrow's charges and takes today's. A dry run
+    only counts them. Another day than today only in test mode."""
+    not_during_support(actor)
+    _school(actor, G_M, school_id)
+    s = await fees_settings(request, db, actor, school_id)
+    today = datetime.now(IST).date()
+    day = on or today
+    if day != today and not (dry_run or autopay.test_mode(s.online_provider)):
+        raise ValidationFailed("AutoPay charges only for today", code="fees.autopay_day")
+
+    async def settings_for(sid: uuid.UUID) -> FeesSettings:
+        return await fees_settings(request, db, actor, sid)
+
+    return await autopay.run(db, school_id, day, settings_for, dry_run)
 
 
 # Reports --------------------------------------------------------------------------------

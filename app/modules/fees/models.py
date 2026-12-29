@@ -260,3 +260,24 @@ class ReconIssue(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     detail: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
     resolved_at: Mapped[datetime | None] = mapped_column(default=None)
     resolution: Mapped[str | None] = mapped_column(String(300), default=None)
+
+
+class FeeMandate(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    """A parent's standing UPI AutoPay instruction: on the charge day each month the school
+    takes what is due, up to the cap the parent approved. Each charge is told to the parent
+    a day ahead, as the e-mandate rules ask."""
+
+    __tablename__ = "fee_mandate"
+
+    student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("student.id"), index=True)
+    account_id: Mapped[uuid.UUID]  # the guardian who set it up
+    provider: Mapped[str] = mapped_column(String(16))
+    provider_mandate_id: Mapped[str] = mapped_column(String(60), unique=True)
+    max_amount: Mapped[int] = mapped_column(Paise)
+    charge_day: Mapped[int] = mapped_column(Integer)
+    whole_family: Mapped[bool] = mapped_column(default=False)
+    status: Mapped[str] = mapped_column(String(12), default="pending")  # pending, active, cancelled
+    notice_for: Mapped[date | None] = mapped_column(default=None)  # the charge date told ahead
+    notice_amount: Mapped[int | None] = mapped_column(Paise, default=None)
+    last_charged_on: Mapped[date | None] = mapped_column(default=None)
+    last_result: Mapped[str | None] = mapped_column(String(40), default=None)

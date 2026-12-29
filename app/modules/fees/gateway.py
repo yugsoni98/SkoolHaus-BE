@@ -42,6 +42,14 @@ class Gateway(Protocol):
 
     async def payments_between(self, start: int, end: int) -> list[dict[str, Any]]: ...
 
+    async def create_mandate(self, max_amount: int, notes: dict[str, str]) -> str: ...
+
+    async def cancel_mandate(self, mandate_id: str) -> None: ...
+
+    async def charge_mandate(
+        self, mandate_id: str, order_id: str, amount: int, created_at: int
+    ) -> dict[str, Any]: ...
+
 
 def sign(secret: str, body: bytes) -> str:
     return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
@@ -102,12 +110,27 @@ class Razorpay:
                 return out
             skip += 100
 
+    # UPI AutoPay on Razorpay needs its recurring payments product switched on for the
+    # school's own account, with a customer and token per parent. Until a school has that,
+    # these say so plainly rather than guess at the calls.
+    async def create_mandate(self, max_amount: int, notes: dict[str, str]) -> str:
+        raise GatewayError("razorpay: AutoPay is not set up for this account yet")
+
+    async def cancel_mandate(self, mandate_id: str) -> None:
+        raise GatewayError("razorpay: AutoPay is not set up for this account yet")
+
+    async def charge_mandate(
+        self, mandate_id: str, order_id: str, amount: int, created_at: int
+    ) -> dict[str, Any]:
+        raise GatewayError("razorpay: AutoPay is not set up for this account yet")
+
 
 @dataclass
 class FakeLedger:
     orders: dict[str, dict[str, Any]] = field(default_factory=dict)
     payments: dict[str, dict[str, Any]] = field(default_factory=dict)
     refunds: dict[str, dict[str, Any]] = field(default_factory=dict)
+    mandates: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 FAKE = FakeLedger()
@@ -139,6 +162,40 @@ class Fake:
 
     async def payments_between(self, start: int, end: int) -> list[dict[str, Any]]:
         return [p for p in FAKE.payments.values() if start <= p["created_at"] < end]
+
+    async def create_mandate(self, max_amount: int, notes: dict[str, str]) -> str:
+        mid = f"mdt_fake{uuid.uuid4().hex[:14]}"
+        FAKE.mandates[mid] = {"id": mid, "max_amount": max_amount, "active": True, "notes": notes}
+        return mid
+
+    async def cancel_mandate(self, mandate_id: str) -> None:
+        if mandate_id in FAKE.mandates:
+            FAKE.mandates[mandate_id]["active"] = False
+
+    async def charge_mandate(
+        self, mandate_id: str, order_id: str, amount: int, created_at: int
+    ) -> dict[str, Any]:
+        m = FAKE.mandates.get(mandate_id)
+        if m is None or not m["active"]:
+            raise GatewayError("fake: the mandate is not active")
+        if amount > m["max_amount"]:
+            raise GatewayError("fake: more than the mandate allows")
+        order = FAKE.orders[order_id]
+        pid = f"pay_fake{uuid.uuid4().hex[:14]}"
+        pay = {
+            "id": pid,
+            "order_id": order_id,
+            "amount": amount,
+            "currency": "INR",
+            "status": "captured",
+            "method": "upi",
+            "recurring": True,
+            "amount_refunded": 0,
+            "created_at": created_at,
+            "notes": order["notes"],
+        }
+        FAKE.payments[pid] = pay
+        return pay
 
     def capture(
         self, order_id: str, created_at: int, amount: int | None = None

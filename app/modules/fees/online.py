@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.crypto import decrypt_field, encrypt_field
 from app.core.db.ids import uuid7
 from app.core.http.errors import Conflict, NotAuthenticated, ValidationFailed
@@ -57,6 +58,10 @@ async def set_account(
 ) -> GatewayAccount:
     if provider not in gateway.ADAPTERS:
         raise ValidationFailed("Unknown payment provider", code="fees.provider")
+    if provider == "fake" and get_settings().is_deployed:
+        raise ValidationFailed(
+            "The test payment provider can't be used on a live system", code="fees.provider"
+        )
     row = (
         await db.execute(
             select(GatewayAccount).where(
@@ -461,3 +466,32 @@ def refund_out(r: FeeRefund) -> dict[str, Any]:
         "method": r.method,
         "status": r.status,
     }
+
+
+# Test mode ------------------------------------------------------------------------------
+
+
+async def pay_in_test(db: AsyncSession, order: GatewayOrder, settings_for: Any) -> dict[str, str]:
+    """Plays the parent finishing checkout with the fake provider: the fake gateway sends its
+    signed webhook, and the usual webhook path records the receipt."""
+    if order.provider != "fake" or get_settings().is_deployed:
+        raise Conflict("Only test payments can be finished here", code="fees.not_test_mode")
+    if order.status != "created" or order.expires_at < datetime.now(UTC):
+        raise Conflict("This payment has already ended", code="fees.order_ended")
+    acc = await _account(db, order.school_id, "fake")
+    fake = gateway.Fake(_creds(acc))
+    if order.provider_order_id not in gateway.FAKE.orders:  # the server restarted
+        gateway.FAKE.orders[order.provider_order_id] = {
+            "id": order.provider_order_id,
+            "amount": order.amount,
+            "notes": {},
+        }
+    body, headers = fake.capture(order.provider_order_id, int(datetime.now(UTC).timestamp()))
+    return await receive(
+        db,
+        "fake",
+        body,
+        headers["X-Razorpay-Signature"],
+        headers["X-Razorpay-Event-Id"],
+        settings_for,
+    )
