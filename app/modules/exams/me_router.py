@@ -112,3 +112,42 @@ async def my_hpc(body: MyHpcIn, actor: CurrentActor, db: TenantDB) -> dict[str, 
         db, st, body.year_id, body.term, body.goal, source, body.level, body.note, actor.account_id
     )
     return {"source": source, "items": await service.hpc_of(db, st.id, body.year_id)}
+
+
+@router.get("/hpc", dependencies=[self_only()])
+async def my_hpc_view(
+    student_id: uuid.UUID, actor: CurrentActor, db: TenantDB, year_id: uuid.UUID | None = None
+) -> dict[str, Any]:
+    """The holistic progress card for this year: every part, and which part the caller fills."""
+    from app.modules.academic.models import AcademicYear
+    from app.modules.people.students import current_enrolment
+
+    if student_id not in await _mine(db, actor):
+        raise NotFound(code="record.not_found")
+    st = await db.get(Student, student_id)
+    if st is None or not await module_on(db, st.school_id, "exams"):
+        raise NotFound(code="record.not_found")
+    if year_id is None:
+        e = await current_enrolment(db, student_id)
+        if e is None:
+            raise NotFound(code="record.not_found")
+        year_id = e.year_id
+    elif not (
+        await db.execute(
+            select(Enrolment.id).where(
+                Enrolment.student_id == student_id, Enrolment.year_id == year_id
+            )
+        )
+    ).first():
+        raise NotFound(code="record.not_found")
+    year = await db.get(AcademicYear, year_id)
+    acct = await db.get(UserAccount, actor.account_id)
+    return {
+        "student_id": str(student_id),
+        "year_id": str(year_id),
+        "year": year.name if year else None,
+        "my_part": "self" if acct is not None and acct.person_id == st.person_id else "parent",
+        "goals": list(service.GOALS),
+        "levels": list(service.LEVELS),
+        "items": await service.hpc_of(db, student_id, year_id),
+    }

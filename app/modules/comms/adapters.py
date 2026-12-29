@@ -5,6 +5,10 @@ sends through an account of its own.
   with the template's body values by position.
 - fake: for every channel, kept in memory for development and tests. Nothing leaves the
   process. FAKE.fail_next makes the next send on a channel fail, to test fallback.
+- test: SMS and WhatsApp test mode for a school with no provider account yet. It checks a
+  message the way the real networks would (a DLT template id and sender id for SMS, an
+  approved template name for WhatsApp), then only logs it: the delivery log shows the
+  text. It is refused on staging and production.
 
 SMS, email and app push have only the fake for now: which SMS gateway and push service a
 school uses is its own choice, and each one's adapter is a small class like Meta's.
@@ -16,6 +20,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from app.core.config import get_settings
 from app.modules.comms.templates import Resolved, positional
 
 TRANSPORT: httpx.AsyncBaseTransport | None = None
@@ -62,6 +67,36 @@ class Fake:
             }
         )
         return pid
+
+
+class LogOnly:
+    name = "test"
+
+    def __init__(self, channel: str, config: dict[str, Any], secret: dict[str, Any]) -> None:
+        if get_settings().is_deployed:
+            raise SendError("test mode is not allowed on a live system")
+        self.channel = channel
+
+    async def send(self, to: str, text: str, tpl: Resolved, values: dict[str, Any]) -> str:
+        if not to:
+            raise SendError("test: no phone number")
+        if self.channel == "sms":
+            if not tpl.dlt_template_id:
+                raise SendError("test: the SMS template has no DLT template id")
+            if not tpl.sender:
+                raise SendError("test: the SMS template has no sender id (header)")
+        if self.channel == "whatsapp" and not tpl.whatsapp_name:
+            raise SendError("test: the template has no approved WhatsApp name")
+        return f"test.{self.channel}.{uuid.uuid4().hex[:16]}"
+
+
+def sms_parts(text: str) -> int:
+    """How many SMS a text takes: 160 plain characters, or 70 with Hindi or other scripts;
+    longer texts split into parts of 153 or 67."""
+    plain = all(ord(c) < 128 for c in text)
+    one, part = (160, 153) if plain else (70, 67)
+    n = len(text)
+    return 1 if n <= one else -(-n // part)
 
 
 class MetaWhatsApp:
@@ -114,7 +149,9 @@ class MetaWhatsApp:
         return str(r.json()["messages"][0]["id"])
 
 
-ADAPTERS: dict[tuple[str, str], type[Fake] | type[MetaWhatsApp]] = {
+ADAPTERS: dict[tuple[str, str], type[Fake] | type[MetaWhatsApp] | type[LogOnly]] = {
+    ("sms", "test"): LogOnly,
+    ("whatsapp", "test"): LogOnly,
     ("push", "fake"): Fake,
     ("whatsapp", "fake"): Fake,
     ("sms", "fake"): Fake,

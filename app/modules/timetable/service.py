@@ -235,6 +235,28 @@ async def published(db: AsyncSession, year_id: uuid.UUID) -> Timetable | None:
     ).scalar_one_or_none()
 
 
+async def _teacher_names(db: AsyncSession, ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """Display names of the teachers on a timetable, so viewers need no staff list."""
+    from app.modules.identity.models import Person, UserAccount
+    from app.modules.people.students import full_name
+
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(UserAccount.id, Person)
+        .join(Person, Person.id == UserAccount.person_id)
+        .where(UserAccount.id.in_(ids))
+    )
+    return {aid: full_name(p) for aid, p in rows.all()}
+
+
+async def _room_codes(db: AsyncSession, ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
+    if not ids:
+        return {}
+    rows = await db.execute(select(Room.id, Room.code).where(Room.id.in_(ids)))
+    return {rid: code for rid, code in rows.all()}
+
+
 async def grid(
     db: AsyncSession,
     tt: Timetable,
@@ -254,6 +276,8 @@ async def grid(
     if teacher_id:
         stmt = stmt.where(TimetableSlot.teacher_id == teacher_id)
     rows = (await db.execute(stmt.order_by(TimetableSlot.day, TimetableSlot.period))).all()
+    names = await _teacher_names(db, {s.teacher_id for s, _, _ in rows if s.teacher_id})
+    rooms = await _room_codes(db, {s.room_id for s, _, _ in rows if s.room_id})
     return {
         "timetable_id": str(tt.id),
         "status": tt.status,
@@ -268,8 +292,11 @@ async def grid(
                 "section": (sec.display_name or {}).get("en"),
                 "subject_id": str(s.subject_id),
                 "subject": sub.code,
+                "subject_name": (sub.name or {}).get("en") or sub.code,
                 "teacher_id": str(s.teacher_id) if s.teacher_id else None,
+                "teacher": names.get(s.teacher_id) if s.teacher_id else None,
                 "room_id": str(s.room_id) if s.room_id else None,
+                "room": rooms.get(s.room_id) if s.room_id else None,
                 "locked": s.locked,
             }
             for s, sub, sec in rows

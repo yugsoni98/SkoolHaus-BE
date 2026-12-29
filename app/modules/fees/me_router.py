@@ -1,4 +1,5 @@
-"""/api/v1/me/fees: what a guardian's own children owe, and paying it online."""
+"""/api/v1/me/fees: what a guardian's children owe, and paying it online. A pupil with their
+own account sees their own fees and receipts but can't pay or set up AutoPay."""
 
 import uuid
 from typing import Any
@@ -17,6 +18,7 @@ from app.modules.fees.settings import FeesSettings
 from app.modules.identity.models import Person
 from app.modules.people import guardians, students
 from app.modules.people.models import Student
+from app.modules.people.visibility import own_student_ids
 from app.modules.platform import settings_store
 
 router = APIRouter()
@@ -38,10 +40,24 @@ async def _children(db: TenantDB, account_id: uuid.UUID) -> list[tuple[Student, 
     return out
 
 
+async def _viewable(db: TenantDB, actor: Any) -> list[tuple[Student, Person]]:
+    """The guardian's children plus the pupil's own record, with fees on."""
+    rows = (
+        await db.execute(
+            select(Student, Person)
+            .join(Person, Person.id == Student.person_id)
+            .where(Student.id.in_(own_student_ids(actor)))
+            .order_by(Person.birth_date)
+        )
+    ).all()
+    return [(s, p) for s, p in rows if await module_on(db, s.school_id, "fees")]
+
+
 @router.get("/fees", dependencies=[self_only()])
 async def my_fees(actor: CurrentActor, db: TenantDB) -> dict[str, object]:
     items = []
-    for s, p in await _children(db, actor.account_id):
+    payers = {s.id for s, _ in await _children(db, actor.account_id)}
+    for s, p in await _viewable(db, actor):
         invs = (
             await db.execute(
                 select(Invoice).where(Invoice.student_id == s.id).order_by(Invoice.due_on)
@@ -61,6 +77,7 @@ async def my_fees(actor: CurrentActor, db: TenantDB) -> dict[str, object]:
                 "school_id": str(s.school_id),
                 "name": students.full_name(p),
                 "balance": await ledger.student_balance(db, s.id),
+                "can_pay": s.id in payers,
                 "invoices": [invoices.invoice_out(i) for i in invs],
                 "payments": [payments.payment_out(x) for x in pays],
             }
@@ -72,7 +89,7 @@ async def my_fees(actor: CurrentActor, db: TenantDB) -> dict[str, object]:
 async def my_receipt(payment_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> Response:
     """The receipt of a payment made for one of the guardian's own children."""
     pay = await db.get(Payment, payment_id)
-    mine = {s.id for s, _ in await _children(db, actor.account_id)}
+    mine = {s.id for s, _ in await _viewable(db, actor)}
     if pay is None or pay.student_id not in mine or pay.status == "bounced":
         raise NotFound(code="record.not_found")
     return Response(

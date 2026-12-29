@@ -8,9 +8,11 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from app.core.config import get_settings
+from app.core.crypto import encrypt_field
 from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
-from app.core.http.errors import NotFound, ValidationFailed
+from app.core.http.errors import Conflict, NotFound, ValidationFailed
 from app.modules.academic.models import Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.audit.writer import audit
@@ -150,7 +152,7 @@ async def preview(body: PreviewIn) -> dict[str, Any]:
 class ProviderIn(BaseModel):
     school_id: uuid.UUID
     channel: Channel
-    provider: str = Field(pattern="^(fake|meta)$")
+    provider: str = Field(pattern="^(fake|meta|test)$")
     config: dict[str, str] = Field(default_factory=dict)
     secret: dict[str, str] = Field(default_factory=dict)
     active: bool = True
@@ -163,6 +165,8 @@ async def save_provider(body: ProviderIn, actor: CurrentActor, db: TenantDB) -> 
     _school(actor, PROV, body.school_id)
     if (body.channel, body.provider) not in ADAPTERS:
         raise ValidationFailed("No such provider for this channel", code="comms.provider")
+    if body.provider in ("test", "fake") and get_settings().is_deployed:
+        raise ValidationFailed("Test mode is not allowed on a live system", code="comms.test_live")
     row = (
         await db.execute(
             select(CommsProvider).where(
@@ -191,6 +195,10 @@ async def save_provider(body: ProviderIn, actor: CurrentActor, db: TenantDB) -> 
         target_id=body.school_id,
         changes={"channel": body.channel, "provider": body.provider, "active": body.active},
     )
+    return _provider_out(row, actor.org_id)
+
+
+def _provider_out(row: CommsProvider, org_id: uuid.UUID) -> dict[str, Any]:
     return {
         "school_id": str(row.school_id),
         "channel": row.channel,
@@ -198,10 +206,78 @@ async def save_provider(body: ProviderIn, actor: CurrentActor, db: TenantDB) -> 
         "config": row.config,
         "active": row.active,
         "secret": "saved" if row.secret else None,
-        "webhook_path": f"/api/v1/comms/webhooks/whatsapp/{actor.org_id}"
+        "webhook_path": f"/api/v1/comms/webhooks/whatsapp/{org_id}"
         if row.channel == "whatsapp"
         else None,
     }
+
+
+@router.get("/providers", dependencies=[require(PROV)])
+async def list_providers(school_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    """Each channel's sending account for the school. Secrets are never returned."""
+    _school(actor, PROV, school_id)
+    rows = await db.execute(
+        select(CommsProvider)
+        .where(CommsProvider.school_id == school_id)
+        .order_by(CommsProvider.channel)
+    )
+    return {
+        "items": [_provider_out(r, actor.org_id) for r in rows.scalars()],
+        "test_mode_allowed": not get_settings().is_deployed,
+    }
+
+
+class TestSendIn(BaseModel):
+    school_id: uuid.UUID
+    channel: Literal["sms", "whatsapp"]
+    to: str = Field(pattern=r"^\+?[0-9]{10,15}$")
+    key: Literal["absence_alert", "fee_due", "fee_overdue", "payment_receipt", "notice"]
+    language: str = Field(default="en", pattern="^[a-z]{2}(-[A-Z]{2})?$")
+    values: dict[str, str] = Field(default_factory=dict)
+
+
+@router.post("/test-send", status_code=201, dependencies=[require(PROV)])
+async def test_send(
+    body: TestSendIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Runs one template through a channel in test mode. Only allowed while that channel's
+    provider is the test one, so nothing can reach a real phone from here."""
+    not_during_support(actor)
+    _school(actor, PROV, body.school_id)
+    prov = (await sender.providers(db, body.school_id)).get(body.channel)
+    if prov is None or prov.provider != "test":
+        raise Conflict("Switch this channel to test mode first", code="comms.not_test")
+    tpl = await templates.resolve(
+        db, actor.org_id, body.school_id, body.key, body.channel, [body.language]
+    )
+    if tpl is None:
+        raise NotFound("No approved template for this message", code="comms.no_template")
+    m = Message(
+        id=uuid7(),
+        org_id=actor.org_id,
+        school_id=body.school_id,
+        key=body.key,
+        account_id=actor.account_id,
+        channel=body.channel,
+        provider="test",
+        address=encrypt_field(body.to, sender.PURPOSE),
+        language=tpl.language,
+        body=templates.render(tpl.body, body.values, body.channel),
+        variables=body.values,
+        status="queued",
+        created_by=actor.account_id,
+    )
+    db.add(m)
+    await db.flush()
+    await sender.deliver(db, m, await comms_settings(request, db, actor, body.school_id))
+    await audit(
+        db,
+        "comms.test_send",
+        target_type="school",
+        target_id=body.school_id,
+        changes={"channel": body.channel, "key": body.key, "status": m.status},
+    )
+    return sender.message_out(m)
 
 
 # Log and usage --------------------------------------------------------------------------
