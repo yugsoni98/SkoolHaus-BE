@@ -12,6 +12,8 @@ class PeopleSettings(BaseModel):
     )
     tc_serial_pattern: str = "TC/{year}/{seq:04d}"
     employee_code_pattern: str = "{short}-E{seq:04d}"
+    # Days the school gives itself to answer a family's data request.
+    data_request_days: int = Field(30, ge=1, le=90)
 
     @field_validator("admission_number_pattern", "tc_serial_pattern", "employee_code_pattern")
     @classmethod

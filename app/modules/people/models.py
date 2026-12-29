@@ -1,7 +1,7 @@
 """Students, enrolments, guardians, staff, documents, consents and transfer certificates."""
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -198,3 +198,24 @@ class TransferCertificate(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Bas
     dues_cleared_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
     reissue_of: Mapped[uuid.UUID | None] = mapped_column(default=None)
     cancel_reason: Mapped[str | None] = mapped_column(String(300), default=None)
+
+
+class DataRequest(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    """A family's request about the data the school holds on a child: a copy of it, a
+    correction, or deletion. The school answers each one by its due date and the answer
+    stays on record."""
+
+    __tablename__ = "data_request"
+
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("student.id", ondelete="CASCADE"), index=True
+    )
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("user_account.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(12))  # copy, correction, erasure
+    detail: Mapped[str | None] = mapped_column(String(1000), default=None)
+    status: Mapped[str] = mapped_column(String(10), default="open")  # open, done, refused
+    due_on: Mapped[date]
+    response: Mapped[str | None] = mapped_column(String(1000), default=None)
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    decided_at: Mapped[datetime | None] = mapped_column(default=None)
+    copy_file_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
