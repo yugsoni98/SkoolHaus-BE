@@ -218,6 +218,32 @@ async def add_timetable(body: TimetableIn, actor: CurrentActor, db: TenantDB) ->
     }
 
 
+@router.get("/timetables", dependencies=[require(READ)])
+async def list_timetables(year_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    """The timetables of a year, newest first, so a screen can find the one to show."""
+    year = await _year(db, actor, year_id, READ)
+    rows = (
+        await db.execute(
+            select(Timetable)
+            .where(Timetable.year_id == year.id)
+            .order_by(Timetable.created_at.desc(), Timetable.id.desc())
+        )
+    ).scalars()
+    return {
+        "items": [
+            {
+                "id": str(t.id),
+                "name": t.name,
+                "status": t.status,
+                "bell_schedule_id": str(t.bell_schedule_id),
+                "generated_at": t.generated_at.isoformat() if t.generated_at else None,
+                "published_at": t.published_at.isoformat() if t.published_at else None,
+            }
+            for t in rows
+        ]
+    }
+
+
 @router.get("/timetables/{tt_id}", dependencies=[require(READ)])
 async def get_timetable(
     tt_id: uuid.UUID,
