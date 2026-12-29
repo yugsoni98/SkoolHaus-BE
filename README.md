@@ -11,6 +11,25 @@ make up          # Postgres 17, Redis, API on :8000, worker
 make seed        # two sample organisations
 ```
 
+## The whole system in Docker (API, worker and web app)
+
+With the frontend repo checked out next to this one (or `WEB_DIR` pointing at it):
+
+```bash
+docker compose -f docker-compose.full.yml up --build
+```
+
+Open http://localhost:8080. Migrations run first, then the API, the worker and the web app,
+which passes `/api` to the API so both share one address. The passwords in that file are
+local ones; a real server needs `APP_ENV=production`, a real `SECRET_KEY`, a JWT key and
+its own database passwords.
+
+## Checks on GitHub
+
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main` and `dev`:
+lint, format and types; the tests against Postgres and Redis with a coverage floor
+(set in `pyproject.toml`, now 70%); a dependency audit; and the Docker image build.
+
 ## Quick start (local virtual environment)
 
 Needs Python 3.12, [uv](https://docs.astral.sh/uv/), PostgreSQL 16+ and Redis 7.

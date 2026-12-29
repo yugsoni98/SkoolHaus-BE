@@ -1,0 +1,82 @@
+# The whole SkoolHaus system on one machine: database, Redis, migrations, the API, the
+# background worker and the web app. Needs the frontend repo checked out next to this one
+# (or WEB_DIR pointing at it).
+#
+#   docker compose -f docker-compose.full.yml up --build
+#
+# Then open http://localhost:8080. The web app passes /api to the API, so both share one
+# address and sign-in cookies just work. This is for trying SkoolHaus out and for demos:
+# APP_ENV stays "local", and the passwords below are local ones. A real server needs
+# APP_ENV=production with a real SECRET_KEY, JWT key and database passwords.
+
+x-api-env: &api-env
+  APP_ENV: ${APP_ENV:-local}
+  DATABASE_URL: postgresql+asyncpg://classhive_app:classhive_app@postgres:5432/classhive
+  DATABASE_MIGRATION_URL: postgresql+psycopg://classhive_owner:classhive_owner@postgres:5432/classhive
+  REDIS_URL: redis://redis:6379/0
+  CELERY_BROKER_URL: redis://redis:6379/1
+  SECRET_KEY: ${SECRET_KEY:-local-dev-only-secret-key-change-me-0000000000000000}
+  CORS_ORIGINS: '["http://localhost:8080"]'
+  LOG_JSON: "true"
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: classhive
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d classhive"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  migrate:
+    build: { context: ., dockerfile: docker/Dockerfile }
+    image: skoolhaus-api:local
+    environment: *api-env
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    image: skoolhaus-api:local
+    environment: *api-env
+    volumes: ["appdata:/srv/data"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  worker:
+    image: skoolhaus-api:local
+    environment: *api-env
+    command: ["celery", "-A", "app.core.workers.celery_app:celery_app", "worker", "-B",
+              "-Q", "default,messages,documents,finance", "-l", "info",
+              "-s", "/srv/data/celerybeat-schedule"]
+    volumes: ["appdata:/srv/data"]
+    healthcheck: { disable: true }
+    depends_on:
+      api: { condition: service_started }
+
+  web:
+    build: { context: "${WEB_DIR:-../classHive_react}" }
+    image: skoolhaus-web:local
+    environment:
+      API_UPSTREAM: api:8000
+    ports: ["8080:80"]
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  appdata:

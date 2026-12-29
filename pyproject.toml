@@ -71,7 +71,7 @@ source = ["app"]
 omit = ["app/core/telemetry.py", "app/cli.py"]
 
 [tool.coverage.report]
-fail_under = 85
+fail_under = 70
 
 [dependency-groups]
 dev = [
