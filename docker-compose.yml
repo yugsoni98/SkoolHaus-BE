@@ -20,7 +20,9 @@ services:
 
   api:
     build: { context: ., dockerfile: docker/Dockerfile }
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql+asyncpg://classhive_app:classhive_app@postgres:5432/classhive
       DATABASE_MIGRATION_URL: postgresql+psycopg://classhive_owner:classhive_owner@postgres:5432/classhive
@@ -35,7 +37,9 @@ services:
 
   worker:
     build: { context: ., dockerfile: docker/Dockerfile }
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql+asyncpg://classhive_app:classhive_app@postgres:5432/classhive
       REDIS_URL: redis://redis:6379/0

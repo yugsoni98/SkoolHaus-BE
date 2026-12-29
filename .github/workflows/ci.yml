@@ -5,7 +5,28 @@ on:
   push:
     branches: [main, dev]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: { version: "0.11.32" }
+      - run: uv lock --check
+      - run: uv sync --frozen
+      - name: Lint, format and types
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy app
+
   test:
     runs-on: ubuntu-latest
     services:
@@ -26,20 +47,37 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with: { version: "0.11.32" }
       - run: uv sync --frozen
-      - name: Lint and types
-        run: |
-          uv run ruff check .
-          uv run ruff format --check .
-          uv run mypy app
       - name: Create test database and roles
         run: |
           psql -h localhost -U postgres -c "CREATE DATABASE classhive_test"
           sed 's/ALTER DATABASE classhive /ALTER DATABASE classhive_test /; s/\\connect classhive/\\connect classhive_test/' \
             docker/postgres-init.sql | psql -h localhost -U postgres -d postgres
-      - name: Tests (includes migration round trip and isolation)
-        run: uv run pytest --cov --cov-fail-under=85
-      - name: Dependency audit
+      - name: Tests (includes the migration round trip and tenant isolation)
+        # The coverage floor is in pyproject.toml.
+        run: uv run pytest -p no:randomly --cov --cov-report=term
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: { version: "0.11.32" }
+      - run: uv sync --frozen
+      - name: Known vulnerabilities in dependencies
         run: uv run pip-audit --strict --progress-spinner off
-      - name: Build image
-        run: docker build -f docker/Dockerfile .
+
+  image:
+    runs-on: ubuntu-latest
+    needs: [lint]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the API image
+        run: docker build -f docker/Dockerfile -t skoolhaus-api:ci .
+      - name: The image starts and imports the app
+        run: docker run --rm skoolhaus-api:ci python -c "import app.main"
+      - name: The compose files are valid
+        run: |
+          docker compose -f docker-compose.yml config -q
+          WEB_DIR=. docker compose -f docker-compose.full.yml config -q
