@@ -3,6 +3,7 @@ from typing import Any
 
 from httpx import AsyncClient
 
+from tests.access_helpers import switch_on
 from tests.identity_helpers import bearer, token_for
 from tests.people_helpers import add_student, school_year
 
@@ -21,12 +22,7 @@ async def fee_school(client: AsyncClient, approve: bool = True, late: dict[str, 
     """Jaipur with classes 1 and 2, three heads and an approved structure in four quarters,
     the first already due."""
     setup, owner, year, secs = await school_year(client, grades=("1", "2"))
-    r = await client.put(
-        f"/api/v1/platform/schools/{setup.jaipur}/modules/fees",
-        headers=owner,
-        json={"enabled": True},
-    )
-    assert r.status_code == 200, r.text
+    await switch_on(setup.org_id, setup.jaipur, "fees")
     owner = {**owner, "X-School-Id": str(setup.jaipur)}
     heads = {}
     for code, kind, one in (

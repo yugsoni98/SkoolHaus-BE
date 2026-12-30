@@ -89,3 +89,15 @@ async def get_account(setup: OrgSetup, account_id: uuid.UUID) -> UserAccount:
         acct = await s.get(UserAccount, account_id)
         assert acct is not None
         return acct
+
+
+async def switch_on(org_id: uuid.UUID, school_id: uuid.UUID, *modules: str) -> None:
+    """Switch modules on for a school, as the SkoolHaus team does from its console."""
+    from app.core.config import get_settings
+    from app.core.modules.registry import ModuleRegistry, discover
+    from app.modules.platform.service import set_module
+
+    registry = ModuleRegistry(discover(get_settings().enabled_modules))
+    async with unit_of_work() as s:
+        for key in modules:
+            await set_module(s, registry, org_id, school_id, key, True)

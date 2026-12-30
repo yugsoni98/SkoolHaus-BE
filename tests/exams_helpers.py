@@ -3,7 +3,7 @@ from typing import Any
 
 from httpx import AsyncClient
 
-from tests.access_helpers import make_member
+from tests.access_helpers import make_member, switch_on
 from tests.identity_helpers import bearer, token_for
 from tests.people_helpers import A, add_student, school_year
 
@@ -14,12 +14,7 @@ async def exam_school(client: AsyncClient, pupils: int = 3) -> SimpleNamespace:
     """Jaipur with exams on, Class 6 A with `pupils` students, a subject teacher for the
     first marked subject and a class teacher."""
     setup, owner, year, secs = await school_year(client)
-    r = await client.put(
-        f"/api/v1/platform/schools/{setup.jaipur}/modules/exams",
-        headers=owner,
-        json={"enabled": True},
-    )
-    assert r.status_code == 200, r.text
+    await switch_on(setup.org_id, setup.jaipur, "exams")
     owner = {**owner, "X-School-Id": str(setup.jaipur)}
     sec = secs["Class 6 A"]
     tree = (

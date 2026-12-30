@@ -15,7 +15,6 @@ class RoleTemplate:
 
 _ADMIN = (
     "platform.school.read",
-    "platform.module.manage",
     "identity.account.read",
     "identity.account.invite",
     "identity.account.manage",

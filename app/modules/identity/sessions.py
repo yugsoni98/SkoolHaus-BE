@@ -85,6 +85,24 @@ async def _access(session: AsyncSession, account: UserAccount, sess: AuthSession
     )
 
 
+async def org_open(session: AsyncSession, org_id: uuid.UUID, *, support: bool = False) -> None:
+    """Sign-in and refresh stop while SkoolHaus has suspended or offboarded the organisation.
+    A support session may still open a suspended one, to help put it right."""
+    from app.core.http.errors import Forbidden
+    from app.modules.platform.models import Organisation
+
+    org = await session.get(Organisation, org_id)
+    status = org.status if org else "offboarded"
+    if status == "active" or (support and status == "suspended"):
+        return
+    if status == "suspended":
+        raise Forbidden(
+            "This school's SkoolHaus account is paused. Please contact SkoolHaus.",
+            code="auth.org_suspended",
+        )
+    raise Forbidden("This school no longer uses SkoolHaus.", code="auth.org_offboarded")
+
+
 async def start_session(
     session: AsyncSession,
     account: UserAccount,
@@ -94,6 +112,7 @@ async def start_session(
     minutes: int | None = None,
     note: str | None = None,
 ) -> IssuedTokens:
+    await org_open(session, account.org_id, support=impersonated_by is not None)
     now = datetime.now(UTC)
     idle, absolute = LIFETIMES[account.kind]
     refresh, refresh_hash = new_refresh_token(account.org_id)
@@ -183,6 +202,7 @@ async def rotate(session: AsyncSession, refresh_token: str, client: ClientInfo) 
     account = await session.get(UserAccount, sess.account_id)
     if account is None or account.status != "active":
         raise invalid
+    await org_open(session, org_id, support=sess.impersonated_by is not None)
     new_token, new_hash = new_refresh_token(org_id)
     idle, _ = LIFETIMES[account.kind]
     sess.previous_refresh_hash = sess.refresh_hash
@@ -266,6 +286,23 @@ async def revoke_session(session: AsyncSession, session_id: uuid.UUID, reason: s
     await mark_revoked([r[0] for r in rows])
     await _audit_signed_out(session, rows, reason)
     return bool(rows)
+
+
+async def revoke_all_for_org(session: AsyncSession, org_id: uuid.UUID, reason: str) -> int:
+    """Sign everyone in an organisation out, on every device."""
+    await apply_tenant(session, org_id)
+    rows = list(
+        (
+            await session.execute(
+                update(AuthSession)
+                .where(AuthSession.org_id == org_id, AuthSession.revoked_at.is_(None))
+                .values(revoked_at=datetime.now(UTC), revoked_reason=reason)
+                .returning(AuthSession.id, AuthSession.org_id, AuthSession.account_id)
+            )
+        ).all()
+    )
+    await mark_revoked([r[0] for r in rows])
+    return len(rows)
 
 
 async def revoke_all_for_account(

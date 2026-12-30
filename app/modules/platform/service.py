@@ -130,3 +130,47 @@ async def update_school(
             changes=diff,
         )
     return diff
+
+
+async def set_module(
+    session: AsyncSession,
+    registry: ModuleRegistry,
+    org_id: uuid.UUID,
+    school_id: uuid.UUID,
+    module_key: str,
+    enabled: bool,
+) -> SchoolModule:
+    """Switch a switchable module on or off for one school. Core modules are always on."""
+    from sqlalchemy import select
+
+    from app.core.http.errors import Conflict, NotFound
+
+    manifest = registry.by_key.get(module_key)
+    if manifest is None:
+        raise NotFound(code="module.unknown")
+    if manifest.kind != "switchable":
+        raise Conflict("Core modules are always on", code="module.core")
+    await apply_tenant(session, org_id)
+    with tenant_scope(TenantContext(org_id=org_id)):
+        row = (
+            await session.execute(
+                select(SchoolModule).where(
+                    SchoolModule.school_id == school_id, SchoolModule.module_key == module_key
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            row = SchoolModule(
+                org_id=org_id, school_id=school_id, module_key=module_key, enabled=enabled
+            )
+            session.add(row)
+        row.enabled = enabled
+        if enabled:
+            row.enabled_at = datetime.now(UTC)
+        await session.flush()
+        await emit(
+            session,
+            "module.enabled" if enabled else "module.disabled",
+            {"school_id": str(school_id), "module_key": module_key},
+        )
+    return row

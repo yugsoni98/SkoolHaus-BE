@@ -27,17 +27,20 @@ async def test_owner_sees_real_counts_and_nothing_made_up(client: AsyncClient) -
 
     # Ajmer has no active year: counts are there, empty, and there is no year
     ajmer = (await client.get(D, headers={**owner, "X-School-Id": str(setup.ajmer)})).json()
-    assert ajmer["year"] is None and ajmer["classes"] == {"classes": 0, "sections": 0}
+    assert ajmer["year"] is None
+    assert ajmer["classes"] == {"classes": 0, "sections": 0}
 
 
 async def test_needs_a_school_and_shows_only_what_a_role_may_read(client: AsyncClient) -> None:
     setup, owner, _year, _ = await school_year(client)
     r = await client.get(D, headers=owner)
-    assert r.status_code == 422 and r.json()["error"]["code"] == "school.required"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "school.required"
 
     accountant = await make_member(setup, "accountant", "schools", [setup.jaipur])
     a = bearer(await token_for(setup.org_id, accountant), setup.jaipur)
     seen = (await client.get(D, headers=a)).json()
     # An accountant reads pupils for fees, but not staff records or families' data requests
-    assert "students" in seen and "staff" not in seen
+    assert "students" in seen
+    assert "staff" not in seen
     assert all(p["key"] not in ("data_requests", "applications") for p in seen["pending"])

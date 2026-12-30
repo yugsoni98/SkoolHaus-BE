@@ -5,6 +5,7 @@ import io
 from httpx import AsyncClient
 from openpyxl import load_workbook
 
+from tests.access_helpers import switch_on
 from tests.attendance_helpers import T, att_school, last_weekday, mark
 
 TT = "/api/v1/timetable"
@@ -124,12 +125,7 @@ async def test_device_users_list_unmatched_pins_and_devices_switch_off(
 
 async def test_rooms_edit_and_go_out_of_use(client: AsyncClient) -> None:
     setup, owner, *_ = await att_school(client, pupils=1)
-    r = await client.put(
-        f"/api/v1/platform/schools/{setup.jaipur}/modules/timetable",
-        headers=owner,
-        json={"enabled": True},
-    )
-    assert r.status_code == 200, r.text
+    await switch_on(setup.org_id, setup.jaipur, "timetable")
     room = (
         await client.post(
             f"{TT}/rooms",

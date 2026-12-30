@@ -4,6 +4,7 @@ from httpx import AsyncClient
 from sqlalchemy import event
 
 from app.core.db.engine import get_engine
+from tests.access_helpers import switch_on
 from tests.attendance_helpers import att_school, last_weekday, mark, today_ist
 from tests.fees_helpers import F
 from tests.identity_helpers import bearer, random_phone, token_for
@@ -60,16 +61,8 @@ async def _queries(client: AsyncClient, h: dict[str, str]) -> tuple[int, dict]: 
 
 async def test_parent_home_with_attendance_and_fees(client: AsyncClient) -> None:
     setup, owner, _year, _secs, sec, kids, th = await att_school(client, pupils=3)
-    await client.put(
-        f"/api/v1/platform/schools/{setup.jaipur}/modules/fees",
-        headers=owner,
-        json={"enabled": True},
-    )
-    await client.put(
-        f"/api/v1/platform/schools/{setup.jaipur}/modules/comms",
-        headers=owner,
-        json={"enabled": True},
-    )
+    await switch_on(setup.org_id, setup.jaipur, "fees")
+    await switch_on(setup.org_id, setup.jaipur, "comms")
     parent = await _family(client, owner, setup, kids[:1])
     n1, _one = await _queries(client, parent)
     parent3 = await _family(client, owner, setup, kids)

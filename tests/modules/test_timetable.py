@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from httpx import AsyncClient
 
-from tests.access_helpers import make_member
+from tests.access_helpers import make_member, switch_on
 from tests.attendance_helpers import today_ist
 from tests.identity_helpers import bearer, token_for
 from tests.people_helpers import A, school_year
@@ -28,11 +28,7 @@ async def tt_school(client: AsyncClient):  # type: ignore[no-untyped-def]
     """Classes 6 and 7, two sections each, five subjects a week, a teacher per subject
     across all four sections, and a default bell schedule."""
     setup, owner, year, secs = await school_year(client)
-    await client.put(
-        f"/api/v1/platform/schools/{setup.jaipur}/modules/timetable",
-        headers=owner,
-        json={"enabled": True},
-    )
+    await switch_on(setup.org_id, setup.jaipur, "timetable")
     owner = {**owner, "X-School-Id": str(setup.jaipur)}
     tree = (
         await client.get(f"{A}/structure", headers=owner, params={"year_id": year["id"]})
@@ -88,11 +84,7 @@ async def tt_school(client: AsyncClient):  # type: ignore[no-untyped-def]
 
 async def test_bell_schedule_rules(client: AsyncClient) -> None:
     setup, owner, year, *_ = await school_year(client)
-    await client.put(
-        f"/api/v1/platform/schools/{setup.jaipur}/modules/timetable",
-        headers=owner,
-        json={"enabled": True},
-    )
+    await switch_on(setup.org_id, setup.jaipur, "timetable")
     owner = {**owner, "X-School-Id": str(setup.jaipur)}
     bad = await client.post(
         f"{TT}/bell-schedules",

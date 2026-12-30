@@ -85,5 +85,6 @@ async def test_excel_numbers_and_clear_errors(client: AsyncClient) -> None:
     assert (r["valid_rows"], r["error_count"]) == (2, 2), r
     by_line = {e["line"]: " ".join(e["problems"]) for e in r["errors"]}
     assert "there is no class 9 in" in by_line[4]
-    assert "Class 6" in by_line[4] and "Class 7" in by_line[4]
+    assert "Class 6" in by_line[4]
+    assert "Class 7" in by_line[4]
     assert "has no section D; it has A, B" in by_line[5]

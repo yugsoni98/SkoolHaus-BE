@@ -1,5 +1,6 @@
 from httpx import AsyncClient
 
+from tests.access_helpers import switch_on
 from tests.attendance_helpers import att_school
 
 S = "/api/v1/platform/schools"
@@ -22,11 +23,8 @@ async def test_a_class_teacher_sees_their_school(client: AsyncClient) -> None:
 
 
 async def test_a_class_teacher_reads_the_school_timetable(client: AsyncClient) -> None:
-    setup, owner, year, _secs, _sec, _kids, th = await att_school(client, pupils=1)
-    r = await client.put(
-        f"{S}/{setup.jaipur}/modules/timetable", headers=owner, json={"enabled": True}
-    )
-    assert r.status_code == 200, r.text
+    setup, _owner, year, _secs, _sec, _kids, th = await att_school(client, pupils=1)
+    await switch_on(setup.org_id, setup.jaipur, "timetable")
     T = "/api/v1/timetable"
     assert (
         await client.get(f"{T}/bell-schedules", headers=th, params={"year_id": year["id"]})

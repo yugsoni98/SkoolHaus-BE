@@ -51,6 +51,19 @@ async def create_org(
             await bootstrap_organisation(
                 s, org.id, NewAccount(owner_name, "staff", phone=owner_phone, email=owner_email)
             )
+        # The SkoolHaus team's directory, so the console lists it
+        from app.core.db.tenant import apply_tenant
+        from app.modules.platform_ops.models import PlatformTenant
+
+        await apply_tenant(s, None)
+        s.add(
+            PlatformTenant(
+                org_id=org.id,
+                name=org.name,
+                kind=org.kind,
+                owner_contact=owner_email or owner_phone,
+            )
+        )
     print(f"organisation {org.id} created with {len(schools)} school(s)")
     if owner_phone or owner_email:
         print("owner invited; the invite code went through the configured OTP sender")

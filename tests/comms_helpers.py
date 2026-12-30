@@ -12,6 +12,7 @@ from app.core.events import outbox
 from app.core.events.handlers import handlers_for
 from app.core.events.models import OutboxEvent
 from app.modules.comms.webhook_router import sign
+from tests.access_helpers import switch_on
 from tests.people_helpers import P
 
 C = "/api/v1/comms"
@@ -55,12 +56,7 @@ async def setting(
 async def comms_on(
     client: AsyncClient, owner: dict[str, str], setup: Any, quiet: bool = False
 ) -> None:
-    r = await client.put(
-        f"/api/v1/platform/schools/{setup.jaipur}/modules/comms",
-        headers=owner,
-        json={"enabled": True},
-    )
-    assert r.status_code == 200, r.text
+    await switch_on(setup.org_id, setup.jaipur, "comms")
     for ch in ("whatsapp", "sms", "push", "email"):
         r = await client.put(
             f"{C}/providers",

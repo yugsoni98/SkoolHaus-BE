@@ -78,18 +78,21 @@ async def test_school_profile_branding_and_week(client: AsyncClient) -> None:
     assert (await client.get(url, headers=ajmer_admin)).status_code == 404
 
 
-async def test_only_owner_adds_a_branch(client: AsyncClient) -> None:
+async def test_no_school_role_adds_schools_or_switches_modules(client: AsyncClient) -> None:
+    """Onboarding, new schools and modules are the SkoolHaus team's work, not a school's."""
     setup = await make_org_setup()
     owner = bearer(await token_for(setup.org_id, setup.owner_id))
-    admin = bearer(await token_for(setup.org_id, await make_member(setup, "school_admin")))
     body = {"name": {"en": "Saraswati Vidya Mandir, Udaipur"}, "code": "U1"}
-    assert (
-        await client.post("/api/v1/platform/schools", headers=admin, json=body)
-    ).status_code == 403
     r = await client.post("/api/v1/platform/schools", headers=owner, json=body)
-    assert r.status_code == 201, r.text
-    again = await client.post("/api/v1/platform/schools", headers=owner, json=body)
-    assert again.json()["error"]["code"] == "platform.school_code_taken"
+    assert r.status_code == 405, r.text
+    r = await client.put(
+        f"/api/v1/platform/schools/{setup.jaipur}/modules/fees",
+        headers=owner,
+        json={"enabled": True},
+    )
+    assert r.status_code in (404, 405), r.text
+    codes = (await client.get("/api/v1/me/permissions", headers=owner)).json()["codes"]
+    assert "platform.module.manage" not in codes
 
 
 async def test_language_list_marks_indian_languages(client: AsyncClient) -> None:

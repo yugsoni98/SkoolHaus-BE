@@ -3,6 +3,7 @@ from typing import Any
 
 from httpx import AsyncClient
 
+from tests.access_helpers import switch_on
 from tests.identity_helpers import bearer, token_for
 from tests.people_helpers import add_student, school_year
 
@@ -32,12 +33,7 @@ def last_weekday(before: date | None = None, back: int = 0) -> date:
 async def att_school(client: AsyncClient, pupils: int = 5):  # type: ignore[no-untyped-def]
     """Jaipur with attendance on, Class 6 A holding `pupils` students and a class teacher."""
     setup, owner, year, secs = await school_year(client)
-    r = await client.put(
-        f"/api/v1/platform/schools/{setup.jaipur}/modules/attendance",
-        headers=owner,
-        json={"enabled": True},
-    )
-    assert r.status_code == 200, r.text
+    await switch_on(setup.org_id, setup.jaipur, "attendance")
     owner = {**owner, "X-School-Id": str(setup.jaipur)}
     sec = secs["Class 6 A"]["id"]
     kids = [

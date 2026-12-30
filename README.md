@@ -24,6 +24,33 @@ which passes `/api` to the API so both share one address. The passwords in that 
 local ones; a real server needs `APP_ENV=production`, a real `SECRET_KEY`, a JWT key and
 its own database passwords.
 
+### Trying it on your own computer
+
+The sample owners are invited, not signed in yet. To sign in as one without the invite
+code, give it a password (refused when `APP_ENV=production`):
+
+```bash
+docker compose -f docker-compose.full.yml run --rm api python -m app.cli seed
+docker compose -f docker-compose.full.yml run --rm api python -m app.cli set-password --login owner@greenvalley.example
+```
+
+Owners must use an authenticator app; the app shows the setup (QR code, check, backup
+codes) after the first sign-in.
+
+### The SkoolHaus team console
+
+Onboarding schools, adding schools, switching modules, pausing and offboarding are done
+by the SkoolHaus team, never from a school's account. Add a team member, then sign in at
+http://localhost:8080/ops with the email, password and the authenticator code:
+
+```bash
+docker compose -f docker-compose.full.yml run --rm api python -m app.cli create-operator --email you@skoolhaus.example --name "Your name"
+```
+
+Every console action is kept in the team's activity log, and each change to an
+organisation is also in that organisation's own audit log. In production the console only
+answers from the networks in `PLATFORM_OPS_IP_ALLOWLIST`.
+
 ## Checks on GitHub
 
 `.github/workflows/ci.yml` runs on every pull request and on pushes to `main` and `dev`:
@@ -81,3 +108,5 @@ once per event (`processed_event`), retries at 5 s, 30 s, 2 min, 10 min, 1 h, th
 | `make audit` | pip-audit on locked dependencies |
 | `uv run python -m app.cli create-org --name "..." --school "..."` | Create an organisation |
 | `uv run python -m app.cli enable-module --org ID --school ID --module KEY` | Switch a module on |
+| `uv run python -m app.cli set-password --login EMAIL` | Local testing: set a staff password and activate the account |
+| `uv run python -m app.cli create-operator --email EMAIL --name NAME` | Add a SkoolHaus team member for the console |
