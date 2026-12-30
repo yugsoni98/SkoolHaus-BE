@@ -43,6 +43,54 @@ GUARDIANS = (
 )
 
 
+ROMAN = {
+    "i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6",
+    "vii": "7", "viii": "8", "ix": "9", "x": "10", "xi": "11", "xii": "12",
+}  # fmt: skip
+WORDS = {
+    "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
+    "seven": "7", "eight": "8", "nine": "9", "ten": "10", "eleven": "11", "twelve": "12",
+    "first": "1", "second": "2", "third": "3", "fourth": "4", "fifth": "5", "sixth": "6",
+    "seventh": "7", "eighth": "8", "ninth": "9", "tenth": "10", "eleventh": "11",
+    "twelfth": "12",
+}  # fmt: skip
+PRE_PRIMARY = {
+    "nursery": "pp1", "nur": "pp1", "balvatika1": "pp1", "bv1": "pp1", "kg1": "pp2",
+    "lkg": "pp2", "lowerkg": "pp2", "balvatika2": "pp2", "bv2": "pp2", "kg2": "pp3",
+    "ukg": "pp3", "upperkg": "pp3", "balvatika3": "pp3", "bv3": "pp3",
+    "prenursery": "pp1", "playgroup": "pp1",
+}  # fmt: skip
+_LEAD = re.compile(r"^(class|grade|standard|std|kaksha|कक्षा)(?=\s|\d|$)")
+_SPACES = re.compile(r"[\s\u00a0\u200b\u200c\u200d\ufeff._\-/]+")
+
+
+def class_key(raw: str) -> str:
+    """One spelling for a class as people write it: "6", "Class 6", "class-VI", "6th",
+    "Std. 6", "Six", 6.0 from a spreadsheet, "LKG" and "Nursery" all become a grade code."""
+    t = str(raw).strip().lower()
+    if re.fullmatch(r"\d+\.0+", t):  # a whole number a spreadsheet saved as 6.0
+        t = t.split(".")[0]
+    t = _SPACES.sub(" ", t).strip()
+    t = _LEAD.sub("", t).strip()
+    t = re.sub(r"^(\d+)\s*(st|nd|rd|th)$", r"\1", t)
+    compact = t.replace(" ", "")
+    if compact in PRE_PRIMARY:
+        return PRE_PRIMARY[compact]
+    if compact in ROMAN:
+        return ROMAN[compact]
+    if compact in WORDS:
+        return WORDS[compact]
+    if compact.isdigit():
+        return str(int(compact))
+    return compact
+
+
+def section_key(raw: str) -> str:
+    t = _SPACES.sub(" ", str(raw)).strip()
+    t = re.sub(r"^(section|sec)\b\.?", "", t, flags=re.IGNORECASE).strip()
+    return t.upper()
+
+
 def parse_date(raw: str) -> date:
     raw = raw.strip()
     m = re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", raw)
@@ -65,14 +113,25 @@ async def check(
             "The first line must name at least the columns " + ", ".join(sorted(REQUIRED)),
             code="people.import_header",
         )
-    classes = {
-        c.grade_level: c
-        for c in (
-            await db.execute(select(SchoolClass).where(SchoolClass.year_id == year.id))
+    year_classes = list(
+        (
+            await db.execute(
+                select(SchoolClass)
+                .where(SchoolClass.year_id == year.id)
+                .order_by(SchoolClass.position)
+            )
         ).scalars()
-    }
+    )
+    # A class is found by its grade code or by any of its names ("Class 6", "कक्षा 6").
+    classes: dict[str, SchoolClass] = {}
+    for c in year_classes:
+        for name in (c.name or {}).values():
+            classes.setdefault(class_key(name), c)
+    for c in year_classes:
+        classes[class_key(c.grade_level)] = c
+    names = ", ".join((c.name or {}).get("en") or c.grade_level for c in year_classes)
     sections = {
-        (s.class_id, s.name.upper()): s
+        (s.class_id, section_key(s.name)): s
         for s in (await db.execute(select(Section).where(Section.year_id == year.id))).scalars()
     }
     taken_numbers = set(
@@ -110,12 +169,27 @@ async def check(
         gender = GENDERS.get(row["gender"].lower())
         if gender is None:
             problems.append("gender must be M, F or T")
-        cls = classes.get(row["class"].lower().removeprefix("class ").strip())
-        section = sections.get((cls.id, row["section"].upper())) if cls else None
-        if cls is None:
-            problems.append(f"there is no class {row['class']} in this year")
+        raw_class, raw_section = row["class"], row["section"]
+        if not raw_section and class_key(raw_class) not in classes:
+            # "6A", "6-A" or "Class 6 A" in the class column, with no section column value
+            m = re.fullmatch(r"(.*?\d|.*?[ivx]+|.*?kg)[\s\-/]*([A-Za-z])", raw_class.strip(), re.I)
+            if m and class_key(m.group(1)) in classes:
+                raw_class, raw_section = m.group(1), m.group(2)
+        cls = classes.get(class_key(raw_class))
+        section = sections.get((cls.id, section_key(raw_section))) if cls else None
+        if not raw_class:
+            problems.append("class is required")
+        elif cls is None:
+            problems.append(
+                f"there is no class {row['class']} in {year.name}"
+                + (f"; this year has {names}" if names else "; this year has no classes yet")
+            )
         elif section is None:
-            problems.append(f"class {row['class']} has no section {row['section']}")
+            have = sorted(n for (cid, n) in sections if cid == cls.id)
+            problems.append(
+                f"class {row['class']} has no section {raw_section or '(blank)'}"
+                + (f"; it has {', '.join(have)}" if have else "; it has no sections yet")
+            )
         number = row.get("admission_number") or None
         if number and (number in taken_numbers or number in seen_numbers):
             problems.append(f"admission number {number} is already used")
