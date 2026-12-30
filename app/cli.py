@@ -32,14 +32,18 @@ async def create_org(
     owner_name: str = "Owner",
     owner_phone: str | None = None,
     owner_email: str | None = None,
+    modules: tuple[str, ...] = (),
 ) -> uuid.UUID:
     await _sync()
+    registry = _registry()
     async with unit_of_work() as s:
         org = await service.create_organisation(
             s, name, "trust" if len(schools) > 1 else "single_school"
         )
         for i, school in enumerate(schools, start=1):
-            await service.create_school(s, org.id, school, code=f"S{i:02d}")
+            made = await service.create_school(s, org.id, school, code=f"S{i:02d}")
+            for key in modules:
+                await service.enable_module(s, registry, org.id, made.id, key)
         if owner_phone or owner_email:
             from app.modules.access.bootstrap import bootstrap_organisation
             from app.modules.identity.accounts import NewAccount
@@ -60,19 +64,64 @@ async def enable(org_id: uuid.UUID, school_id: uuid.UUID, module: str) -> None:
     print(f"module {module} enabled for school {school_id}")
 
 
+def _switchable() -> tuple[str, ...]:
+    return tuple(sorted(k for k, m in _registry().by_key.items() if m.kind == "switchable"))
+
+
 async def seed() -> None:
+    """Two sample organisations with every switchable module on, so each screen has data."""
+    modules = _switchable()
     await create_org(
         "Saraswati Vidya Trust",
         ["Saraswati Vidya Mandir, Jaipur", "Saraswati Vidya Mandir, Ajmer"],
         owner_name="Trust Owner",
         owner_email="owner@saraswati.example",
+        modules=modules,
     )
     await create_org(
         "Green Valley Public School",
         ["Green Valley Public School"],
         owner_name="School Owner",
         owner_email="owner@greenvalley.example",
+        modules=modules,
     )
+
+
+async def set_password(identifier: str, password: str) -> int:
+    """Local testing only: give a staff account a password and make it active, so it can
+    sign in without the invite code. Refused when APP_ENV is production."""
+    from app.core.db.tenant import apply_tenant
+    from app.modules.identity.invites import _identities
+    from app.modules.identity.invites import set_password as store
+    from app.modules.identity.lookup import find_login
+    from app.modules.identity.models import UserAccount
+    from app.modules.identity.normalise import normalise_identifier
+
+    if get_settings().app_env == "production":
+        raise SystemExit("set-password is for local testing; use the invite or reset on a server")
+    _, ident = normalise_identifier(identifier)
+    changed = 0
+    async with unit_of_work() as s:
+        for m in await find_login(s, ident):
+            await apply_tenant(s, m.org_id)
+            account = await s.get(UserAccount, m.account_id)
+            if (
+                account is None
+                or account.kind != "staff"
+                or account.status
+                not in (
+                    "invited",
+                    "active",
+                )
+            ):
+                continue
+            await store(s, account, password)
+            account.status = "active"
+            for i in await _identities(s, account.id):
+                i.verified = True
+            changed += 1
+    print(f"password set for {changed} account(s)")
+    return 0 if changed else 1
 
 
 async def create_operator(email: str, name: str) -> None:
@@ -122,6 +171,13 @@ def main() -> None:
     o = sub.add_parser("create-operator", help="add a SkoolHaus support operator")
     o.add_argument("--email", required=True)
     o.add_argument("--name", required=True)
+    pw = sub.add_parser(
+        "set-password", help="local testing: set a staff account's password and activate it"
+    )
+    pw.add_argument("--login", required=True, help="the email or phone the account signs in with")
+    pw.add_argument(
+        "--password-stdin", action="store_true", help="read the password from standard input"
+    )
     v = sub.add_parser("audit-verify")
     v.add_argument("--org", type=uuid.UUID)
     args = parser.parse_args()
@@ -139,6 +195,17 @@ def main() -> None:
         asyncio.run(enable(args.org, args.school, args.module))
     elif args.cmd == "create-operator":
         asyncio.run(create_operator(args.email, args.name))
+    elif args.cmd == "set-password":
+        import getpass
+        import sys
+
+        if args.password_stdin:
+            password = sys.stdin.readline().rstrip("\n")
+        else:
+            password = getpass.getpass("New password (not shown): ")
+            if password != getpass.getpass("Type it again: "):
+                raise SystemExit("The two passwords differ")
+        raise SystemExit(asyncio.run(set_password(args.login, password)))
     elif args.cmd == "audit-verify":
         raise SystemExit(asyncio.run(audit_verify(args.org)))
     else:
