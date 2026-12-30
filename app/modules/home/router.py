@@ -44,3 +44,16 @@ async def home(request: Request, actor: CurrentActor, db: TenantDB) -> dict[str,
     if "family" not in out and "teaching" not in out:
         out["unread_notices"] = await build.unread_notices(db, actor.account_id)
     return out
+
+
+@router.get("/dashboard", dependencies=[self_only()])
+async def dashboard(request: Request, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    """The staff dashboard for the school in X-School-Id: real figures only."""
+    from app.core.http.errors import ValidationFailed
+    from app.modules.home.dashboard import summary
+
+    if actor.current_school_id is None:
+        raise ValidationFailed("Choose a school first", code="school.required")
+    return await summary(
+        db, request.app.state.registry, actor, actor.current_school_id, ist_today()
+    )
