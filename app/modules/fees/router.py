@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import date, datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Query, Request, Response
@@ -15,6 +15,7 @@ from app.core.http.errors import NotFound, ValidationFailed
 from app.core.http.idempotency import Idempotency
 from app.core.http.pagination import page_from_rows, paginate
 from app.core.jobs import service as jobs
+from app.core.text import CleanOrNone
 from app.modules.academic.models import AcademicYear
 from app.modules.access import job_actor
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
@@ -573,7 +574,7 @@ class PaymentIn(BaseModel):
     amount: int = Field(gt=0, le=10**11)
     method: Literal["cash", "cheque", "upi", "card"]
     reference: str | None = Field(default=None, max_length=80)
-    payer_name: str | None = Field(default=None, max_length=150)
+    payer_name: Annotated[str | None, CleanOrNone, Field(max_length=150)] = None
     received_on: date | None = None
     whole_family: bool = False
 

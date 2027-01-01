@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from app.core.http.deps import TenantDB
 from app.core.http.errors import Conflict, Forbidden, NotFound
+from app.core.text import Clean, CleanOrNone
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.access.models import RoleAssignment
 from app.modules.access.service import assign, check_can_act_on
@@ -33,8 +34,8 @@ class AccountOut(BaseModel):
 
 
 class InviteIn(BaseModel):
-    first_name: str = Field(min_length=1, max_length=100)
-    last_name: str | None = Field(default=None, max_length=100)
+    first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
+    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
     kind: Literal["staff", "guardian", "student"]
     phone: str | None = Field(default=None, max_length=20)
     email: str | None = Field(default=None, max_length=254)

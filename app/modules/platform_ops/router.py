@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from app.core.db.session import unit_of_work
 from app.core.http.errors import NotAuthenticated
+from app.core.text import Clean, CleanOrNone
 from app.modules.identity.http import client_info
 from app.modules.identity.sessions import is_revoked
 from app.modules.platform_ops import console, failed_jobs, service
@@ -156,20 +157,20 @@ async def organisations(
 
 
 class SchoolIn(BaseModel):
-    name: str = Field(min_length=2, max_length=150)
+    name: Annotated[str, Clean, Field(min_length=2, max_length=150)]
     code: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9_-]+$")
     udise_code: str | None = Field(default=None, pattern=r"^\d{11}$")
 
 
 class OwnerIn(BaseModel):
-    first_name: str = Field(min_length=1, max_length=100)
-    last_name: str | None = Field(default=None, max_length=100)
+    first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
+    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
     email: str | None = Field(default=None, max_length=254)
     phone: str | None = Field(default=None, max_length=20)
 
 
 class OnboardIn(BaseModel):
-    name: str = Field(min_length=2, max_length=150)
+    name: Annotated[str, Clean, Field(min_length=2, max_length=150)]
     kind: Literal["single_school", "trust"] = "single_school"
     schools: list[SchoolIn] = Field(min_length=1, max_length=50)
     owner: OwnerIn
@@ -253,7 +254,7 @@ async def switch_module(
 
 class StatusIn(BaseModel):
     reason: str = Field(min_length=10, max_length=500)
-    confirm_name: str | None = Field(default=None, max_length=150)
+    confirm_name: Annotated[str | None, CleanOrNone, Field(max_length=150)] = None
 
 
 @router.post("/organisations/{org_id}/{move}")

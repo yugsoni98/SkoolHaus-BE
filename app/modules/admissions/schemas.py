@@ -1,22 +1,23 @@
 import uuid
 from datetime import date
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.core.text import Clean, CleanOrNone
 from app.modules.people.schemas import Gender, PreviousStatus, Relation
 
 
 class CycleIn(BaseModel):
     year_id: uuid.UUID
-    name: str = Field(min_length=3, max_length=80)
+    name: Annotated[str, Clean, Field(min_length=3, max_length=80)]
     opens_on: date
     closes_on: date
     required_documents: list[str] = Field(default=["birth_certificate", "photo"], max_length=12)
 
 
 class CyclePatch(BaseModel):
-    name: str | None = Field(default=None, min_length=3, max_length=80)
+    name: Annotated[str | None, Clean, Field(min_length=3, max_length=80)] = None
     opens_on: date | None = None
     closes_on: date | None = None
     status: Literal["draft", "open", "closed"] | None = None
@@ -37,10 +38,10 @@ class SeatsIn(BaseModel):
 
 class EnquiryIn(BaseModel):
     cycle_id: uuid.UUID
-    child_name: str = Field(min_length=1, max_length=150)
+    child_name: Annotated[str, Clean, Field(min_length=1, max_length=150)]
     birth_date: date | None = None
     grade_level: str = Field(max_length=8)
-    guardian_name: str = Field(min_length=1, max_length=150)
+    guardian_name: Annotated[str, Clean, Field(min_length=1, max_length=150)]
     phone: str = Field(max_length=20)
     email: str | None = Field(default=None, max_length=254)
     source: Literal["walk_in", "phone", "website", "referral", "social", "other"] = "walk_in"
@@ -56,9 +57,9 @@ class EnquiryPatch(BaseModel):
 
 
 class ChildIn(BaseModel):
-    first_name: str = Field(min_length=1, max_length=100)
-    middle_name: str | None = Field(default=None, max_length=100)
-    last_name: str | None = Field(default=None, max_length=100)
+    first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
+    middle_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
+    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
     birth_date: date
     gender: Gender
     previous_school: str | None = Field(default=None, max_length=150)
@@ -73,8 +74,8 @@ class ChildIn(BaseModel):
 
 class ApplicantGuardian(BaseModel):
     relation: Relation
-    first_name: str = Field(min_length=1, max_length=100)
-    last_name: str | None = Field(default=None, max_length=100)
+    first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
+    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
     phone: str | None = Field(default=None, max_length=20)
     email: str | None = Field(default=None, max_length=254)
     occupation: str | None = Field(default=None, max_length=100)

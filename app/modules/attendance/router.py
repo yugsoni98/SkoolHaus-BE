@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import date, datetime
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
 from app.core.http.errors import Conflict, NotFound, ValidationFailed
+from app.core.text import Clean
 from app.modules.academic.models import AcademicYear, Section
 from app.modules.access import job_actor
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
@@ -602,7 +603,7 @@ async def decide_staff_leave(
 class DeviceIn(BaseModel):
     school_id: uuid.UUID
     serial: str = Field(min_length=4, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
-    name: str = Field(min_length=1, max_length=80)
+    name: Annotated[str, Clean, Field(min_length=1, max_length=80)]
     allowed_ip: str | None = Field(default=None, max_length=45)
 
 
@@ -850,7 +851,7 @@ async def _rematch_punches(
 
 
 class DevicePatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=80)
+    name: Annotated[str | None, Clean, Field(min_length=1, max_length=80)] = None
     allowed_ip: str | None = Field(default=None, max_length=45)
     active: bool | None = None
 

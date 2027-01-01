@@ -1,15 +1,16 @@
 import uuid
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.text import Clean, CleanOrNone
 from app.modules.platform.profile import translatable
 
 
 class YearIn(BaseModel):
     school_id: uuid.UUID
-    name: str | None = Field(default=None, max_length=20)
+    name: Annotated[str | None, CleanOrNone, Field(max_length=20)] = None
     start_date: date | None = None
     end_date: date | None = None
     board: Literal["cbse", "cisce", "state", "ib", "cambridge", "nios", "other"] | None = None
@@ -18,7 +19,7 @@ class YearIn(BaseModel):
 
 
 class YearPatch(BaseModel):
-    name: str | None = Field(default=None, max_length=20)
+    name: Annotated[str | None, CleanOrNone, Field(max_length=20)] = None
     start_date: date | None = None
     end_date: date | None = None
 
@@ -172,7 +173,7 @@ class PresetIn(BaseModel):
 
 class SectionIn(BaseModel):
     class_id: uuid.UUID
-    name: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9 _-]+$")
+    name: Annotated[str, Clean, Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9 _-]+$")]
     display_name: dict[str, str] | None = None
     normal_limit: int | None = Field(default=None, ge=1, le=80)
     hard_limit: int | None = Field(default=None, ge=1, le=80)
@@ -315,6 +316,6 @@ class RolloverIn(BaseModel):
     dry_run: bool = True
     start_date: date | None = None
     end_date: date | None = None
-    name: str | None = Field(default=None, max_length=20)
+    name: Annotated[str | None, CleanOrNone, Field(max_length=20)] = None
     copy_teachers: bool = True
     skip_section_ids: list[uuid.UUID] = []

@@ -1,9 +1,10 @@
 import uuid
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.core.text import Clean
 from app.modules.platform.profile import translatable
 
 HeadKind = Literal[
@@ -55,7 +56,7 @@ class LateRuleIn(BaseModel):
 
 class StructureIn(BaseModel):
     year_id: uuid.UUID
-    name: str = Field(min_length=3, max_length=80)
+    name: Annotated[str, Clean, Field(min_length=3, max_length=80)]
     grade_levels: list[str] = Field(min_length=1, max_length=15)
     lines: list[LineIn] = Field(min_length=1, max_length=30)
     instalments: list[InstalmentIn] = Field(min_length=1, max_length=12)
@@ -70,7 +71,7 @@ class ApproveIn(BaseModel):
 class ConcessionIn(BaseModel):
     school_id: uuid.UUID
     code: str = Field(pattern=r"^[A-Z0-9_]{2,20}$")
-    name: str = Field(min_length=2, max_length=80)
+    name: Annotated[str, Clean, Field(min_length=2, max_length=80)]
     kind: Literal["percent", "amount"]
     value: int = Field(ge=0)
     head_kinds: list[HeadKind] = Field(min_length=1)

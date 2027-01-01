@@ -3,7 +3,7 @@ substitutions."""
 
 import uuid
 from datetime import date
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
@@ -13,6 +13,7 @@ from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound
 from app.core.jobs import service as jobs
+from app.core.text import Clean
 from app.modules.academic.models import AcademicYear, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.audit.writer import audit
@@ -65,7 +66,7 @@ async def tt_settings(
 
 class BellIn(BaseModel):
     year_id: uuid.UUID
-    name: str = Field(min_length=1, max_length=60)
+    name: Annotated[str, Clean, Field(min_length=1, max_length=60)]
     days: list[int] = Field(default=[0, 1, 2, 3, 4, 5], max_length=7)
     periods: list[dict[str, Any]] = Field(min_length=1, max_length=24)
     is_default: bool = True
@@ -75,7 +76,7 @@ class BellIn(BaseModel):
 
 
 class BellPatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=60)
+    name: Annotated[str | None, Clean, Field(min_length=1, max_length=60)] = None
     half_days: list[int] = Field(default=[], max_length=7)
     half_day_periods: list[dict[str, Any]] = Field(default=[], max_length=24)
 
@@ -83,7 +84,7 @@ class BellPatch(BaseModel):
 class RoomIn(BaseModel):
     school_id: uuid.UUID
     code: str = Field(min_length=1, max_length=20)
-    name: str = Field(min_length=1, max_length=80)
+    name: Annotated[str, Clean, Field(min_length=1, max_length=80)]
     kind: Literal["classroom", "lab", "computer", "library", "hall", "ground"] = "classroom"
     capacity: int | None = Field(default=None, ge=1, le=2000)
 
@@ -247,7 +248,7 @@ async def list_rooms(school_id: uuid.UUID, actor: CurrentActor, db: TenantDB) ->
 
 
 class RoomPatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=80)
+    name: Annotated[str | None, Clean, Field(min_length=1, max_length=80)] = None
     kind: Literal["classroom", "lab", "computer", "library", "hall", "ground"] | None = None
     capacity: int | None = Field(default=None, ge=1, le=2000)
     active: bool | None = None
@@ -294,7 +295,7 @@ async def edit_room(
 
 class TimetableIn(BaseModel):
     year_id: uuid.UUID
-    name: str = Field(min_length=1, max_length=80)
+    name: Annotated[str, Clean, Field(min_length=1, max_length=80)]
     bell_schedule_id: uuid.UUID | None = None
 
 

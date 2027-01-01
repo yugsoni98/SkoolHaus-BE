@@ -4,7 +4,7 @@ board exports and the holistic progress card."""
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
@@ -15,6 +15,7 @@ from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
 from app.core.http.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.core.jobs import service as jobs
+from app.core.text import Clean
 from app.modules.academic.models import AcademicYear, SchoolClass, Section
 from app.modules.access import job_actor
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
@@ -131,7 +132,7 @@ class BandIn(BaseModel):
 
 class ScaleIn(BaseModel):
     school_id: uuid.UUID | None = None
-    name: str = Field(min_length=1, max_length=60)
+    name: Annotated[str, Clean, Field(min_length=1, max_length=60)]
     bands: list[BandIn] = Field(min_length=1, max_length=20)
 
 
@@ -185,7 +186,7 @@ async def add_scale(body: ScaleIn, actor: CurrentActor, db: TenantDB) -> dict[st
 
 
 class ScalePatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=60)
+    name: Annotated[str | None, Clean, Field(min_length=1, max_length=60)] = None
     bands: list[BandIn] | None = Field(default=None, min_length=1, max_length=20)
 
 
@@ -265,7 +266,7 @@ async def delete_scale(scale_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -
 
 class ComponentIn(BaseModel):
     code: str = Field(min_length=1, max_length=12, pattern=r"^[A-Za-z0-9_-]+$")
-    name: str = Field(min_length=1, max_length=80)
+    name: Annotated[str, Clean, Field(min_length=1, max_length=80)]
     kind: Literal["theory", "practical", "internal"]
     max_marks: Decimal = Field(gt=0, le=1000)
     weight: Decimal = Field(ge=0, le=100)
@@ -281,7 +282,7 @@ class BestOfIn(BaseModel):
 class PlanIn(BaseModel):
     year_id: uuid.UUID
     class_id: uuid.UUID
-    name: str = Field(min_length=1, max_length=80)
+    name: Annotated[str, Clean, Field(min_length=1, max_length=80)]
     scale_id: uuid.UUID | None = None
     pass_percent: Decimal = Field(default=Decimal(33), ge=0, le=100)
     pass_each_kind: bool = False

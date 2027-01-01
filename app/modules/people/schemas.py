@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.http.sensitive import Sensitive
+from app.core.text import Clean, CleanOrNone
 
 Gender = Literal["male", "female", "transgender"]
 Category = Literal["general", "sc", "st", "obc"]
@@ -68,9 +69,9 @@ class ExistingCheck(BaseModel):
 
 class StudentIn(StudentProfile):
     school_id: uuid.UUID
-    first_name: str = Field(min_length=1, max_length=100)
-    middle_name: str | None = Field(default=None, max_length=100)
-    last_name: str | None = Field(default=None, max_length=100)
+    first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
+    middle_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
+    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
     birth_date: date
     gender: Gender
     admission_date: date | None = None
@@ -83,8 +84,8 @@ class StudentIn(StudentProfile):
 
 class MatchIn(ExistingCheck):
     school_id: uuid.UUID
-    first_name: str = Field(min_length=1, max_length=100)
-    last_name: str | None = Field(default=None, max_length=100)
+    first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
+    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
     birth_date: date | None = None
 
 
@@ -94,9 +95,9 @@ class ReadmitIn(BaseModel):
 
 
 class StudentPatch(StudentProfile):
-    first_name: str | None = Field(default=None, min_length=1, max_length=100)
-    middle_name: str | None = Field(default=None, max_length=100)
-    last_name: str | None = Field(default=None, max_length=100)
+    first_name: Annotated[str | None, Clean, Field(min_length=1, max_length=100)] = None
+    middle_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
+    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
     birth_date: date | None = None
     gender: Gender | None = None
     reason: str | None = Field(default=None, min_length=10, max_length=300)
@@ -197,8 +198,8 @@ Income = Literal["below_1l", "1l_3l", "3l_5l", "5l_10l", "above_10l"]
 
 
 class GuardianIn(BaseModel):
-    first_name: str = Field(min_length=1, max_length=100)
-    last_name: str | None = Field(default=None, max_length=100)
+    first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
+    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
     phones: list[str] = Field(default=[], max_length=3)
     email: str | None = Field(default=None, max_length=254)
     occupation: str | None = Field(default=None, max_length=100)
@@ -209,8 +210,8 @@ class GuardianIn(BaseModel):
 
 
 class GuardianPatch(BaseModel):
-    first_name: str | None = Field(default=None, min_length=1, max_length=100)
-    last_name: str | None = Field(default=None, max_length=100)
+    first_name: Annotated[str | None, Clean, Field(min_length=1, max_length=100)] = None
+    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
     phones: list[str] | None = Field(default=None, max_length=3)
     email: str | None = Field(default=None, max_length=254)
     occupation: str | None = Field(default=None, max_length=100)

@@ -163,6 +163,11 @@ async def check(
             "The first line must name at least the columns " + ", ".join(sorted(REQUIRED)),
             code="people.import_header",
         )
+    sheet_rows = list(reader)
+    if not any(any((v or "").strip() for v in r.values() if isinstance(v, str)) for r in sheet_rows):
+        raise ValidationFailed(
+            "The sheet has its headings but no pupils under them", code="people.import_empty"
+        )
     year_classes = list(
         (
             await db.execute(
@@ -216,7 +221,7 @@ async def check(
     seen_numbers: set[str] = set()
     seen_people: set[tuple[str, str, date]] = set()
     today = school_today()
-    for line, raw in enumerate(reader, start=2):
+    for line, raw in enumerate(sheet_rows, start=2):
         if line - 1 > MAX_ROWS:
             raise ValidationFailed(
                 f"Send at most {MAX_ROWS} students at a time", code="people.import_rows"
