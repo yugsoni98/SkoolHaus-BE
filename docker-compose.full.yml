@@ -83,6 +83,35 @@ services:
     depends_on:
       redis: { condition: service_healthy }
 
+  # Nightly backup of the database (pg_dump) and the uploaded files, kept BACKUP_KEEP_DAYS
+  # days in the backups volume and copied to an S3-compatible bucket when
+  # BACKUP_S3_BUCKET is set. See docs/backups.md for restoring and the restore drill.
+  backup:
+    build: { context: ./docker/backup }
+    image: skoolhaus-backup:local
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      PGDATABASE: classhive
+      TZ: ${BACKUP_TZ:-Asia/Kolkata}
+      BACKUP_AT: ${BACKUP_AT:-02:00}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      BACKUP_ON_START: ${BACKUP_ON_START:-false}
+      BACKUP_DIR: /backups
+      FILES_DIR: /srv/data/files
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-skoolhaus}
+      BACKUP_S3_ENDPOINT_URL: ${BACKUP_S3_ENDPOINT_URL:-}
+      BACKUP_S3_REGION: ${BACKUP_S3_REGION:-}
+      BACKUP_S3_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:-}
+      BACKUP_S3_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:-}
+    volumes:
+      - backups:/backups
+      - appdata:/srv/data:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+
   web:
     build: { context: "${WEB_DIR:-../classHive_react}" }
     image: skoolhaus-web:local
@@ -102,3 +131,4 @@ volumes:
   pgdata:
   appdata:
   beatdata:
+  backups:
