@@ -3,9 +3,9 @@
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from app.core.events.outbox import emit
 from app.core.http.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.core.pdf import text_pdf
 from app.modules.academic.models import (
+    AcademicTerm,
     AcademicYear,
     ClassSubject,
     SchoolClass,
@@ -35,6 +36,10 @@ from app.modules.exams.models import (
     MarkSheet,
     SupplementaryMark,
 )
+from app.modules.exams.settings import ExamsSettings
+
+if TYPE_CHECKING:
+    from app.modules.attendance.settings import AttendanceSettings
 from app.modules.identity.models import Person
 from app.modules.people.models import ElectiveChoice, Enrolment, Student
 from app.modules.people.students import full_name
@@ -89,9 +94,11 @@ async def create_plan(
     components: list[dict[str, Any]],
     best_of: list[dict[str, Any]],
     actor_id: uuid.UUID | None,
+    ends_on: date | None = None,
 ) -> AssessmentPlan:
     if cls.year_id != year.id:
         raise NotFound(code="record.not_found")
+    check_ends_on(year, ends_on)
     comps = [
         engine.Comp(c["code"], c["kind"], Decimal(str(c["max_marks"])), Decimal(str(c["weight"])))
         for c in components
@@ -127,6 +134,7 @@ async def create_plan(
         pass_each_kind=pass_each_kind,
         supplementary_max=supplementary_max,
         best_of=best_of,
+        ends_on=ends_on,
         created_by=actor_id,
     )
     db.add(plan)
@@ -149,6 +157,7 @@ async def create_plan(
                 {k: str(c[k]) for k in ("code", "kind", "max_marks", "weight")} for c in components
             ],
             "best_of": best_of,
+            "ends_on": ends_on.isoformat() if ends_on else None,
         },
     )
     for i, c in enumerate(components):
@@ -169,6 +178,39 @@ async def create_plan(
             )
         )
     await db.flush()
+    return plan
+
+
+def check_ends_on(year: AcademicYear, ends_on: date | None) -> None:
+    if ends_on is not None and not year.start_date <= ends_on <= year.end_date:
+        raise ValidationFailed("The exams end within the year", code="exams.ends_on")
+
+
+async def set_ends_on(
+    db: AsyncSession, plan: AssessmentPlan, ends_on: date | None, actor_id: uuid.UUID | None
+) -> AssessmentPlan:
+    """Changes the plan's last day. Which pupils get results depends on it, so not while
+    any results are published."""
+    not_published(plan, "change the day the exams end")
+    year = await db.get(AcademicYear, plan.year_id)
+    assert year is not None
+    check_ends_on(year, ends_on)
+    was = plan.ends_on
+    plan.ends_on, plan.updated_by = ends_on, actor_id
+    if was != ends_on:
+        await audit(
+            db,
+            "exams.plan.changed",
+            target_type="assessment_plan",
+            target_id=plan.id,
+            school_id=plan.school_id,
+            changes={
+                "ends_on": {
+                    "from": was.isoformat() if was else None,
+                    "to": ends_on.isoformat() if ends_on else None,
+                }
+            },
+        )
     return plan
 
 
@@ -196,6 +238,8 @@ async def plan_out(db: AsyncSession, p: AssessmentPlan) -> dict[str, Any]:
         "supplementary_max": p.supplementary_max,
         "best_of": p.best_of,
         "published": p.published_at is not None,
+        "published_sections": list(p.published_sections or []),
+        "ends_on": p.ends_on.isoformat() if p.ends_on else None,
         "components": [
             {
                 "id": str(c.id),
@@ -516,10 +560,17 @@ async def approve(db: AsyncSession, sheet: MarkSheet, actor_id: uuid.UUID | None
     return sheet
 
 
-def not_published(plan: AssessmentPlan, what: str) -> None:
+def not_published(plan: AssessmentPlan, what: str, sections: list[uuid.UUID] | None = None) -> None:
     """Published results change only after someone unpublishes them, so parents never see
-    a half-worked result."""
-    if plan.published_at is not None:
+    a half-worked result. With sections given, only those sections' results count: a plan
+    published for 6 A can still be worked out for 6 B."""
+    shown = {str(x) for x in plan.published_sections or []}
+    hit = (
+        plan.published_at is not None
+        if sections is None
+        else any(str(x) in shown for x in sections)
+    )
+    if hit:
         raise Conflict(
             f"Results are published; unpublish them first to {what}",
             code="exams.published",
@@ -532,7 +583,7 @@ async def reopen(db: AsyncSession, sheet: MarkSheet, reason: str) -> MarkSheet:
     comp = await db.get(AssessmentComponent, sheet.component_id)
     plan = await db.get(AssessmentPlan, comp.plan_id) if comp else None
     if plan is not None:
-        not_published(plan, "reopen marks")
+        not_published(plan, "reopen marks", [sheet.section_id])
     before = sheet.status
     sheet.status, sheet.approved_by, sheet.approved_at = "open", None, None
     await audit(
@@ -548,25 +599,76 @@ async def reopen(db: AsyncSession, sheet: MarkSheet, reason: str) -> MarkSheet:
 # Results --------------------------------------------------------------------------------
 
 
+async def plan_end(db: AsyncSession, plan: AssessmentPlan) -> date:
+    """The last day the plan's exams cover: the day set on the plan, else the end of the
+    latest term its components belong to, else the end of the year."""
+    if plan.ends_on is not None:
+        return plan.ends_on
+    terms = {c.term_id for c in await components(db, plan.id) if c.term_id is not None}
+    if terms:
+        end = (
+            await db.execute(
+                select(func.max(AcademicTerm.end_date)).where(AcademicTerm.id.in_(terms))
+            )
+        ).scalar_one_or_none()
+        if end is not None:
+            return end
+    year = await db.get(AcademicYear, plan.year_id)
+    assert year is not None
+    return year.end_date
+
+
+async def exam_day(db: AsyncSession, plan: AssessmentPlan, on: date) -> date:
+    """The day whose section lists the plan's marks and results go by: the plan's last day,
+    or today while the exams are still running. A pupil who leaves after the exams keeps
+    their results; one who joins after them isn't given any."""
+    return min(await plan_end(db, plan), on)
+
+
+async def exam_roster(
+    db: AsyncSession, plan: AssessmentPlan, section: Section, on: date
+) -> list[tuple[Student, Person, Enrolment]]:
+    return await roster(db, section, await exam_day(db, plan, on))
+
+
+def rules_for(cfg: ExamsSettings | None, cls: SchoolClass) -> engine.Rules:
+    if cfg is None:
+        return engine.Rules()
+    return engine.Rules(
+        best_of_five=cfg.best_of_five and cls.grade_level in cfg.best_of_five_grades,
+        languages_in_five=cfg.best_of_five_languages,
+        grace_marks=cfg.grace_max_marks if cfg.grace_marks else 0,
+        grace_subjects=cfg.grace_max_subjects,
+    )
+
+
 async def compute(
     db: AsyncSession,
     plan: AssessmentPlan,
     sections: list[Section],
     on: date,
     only: uuid.UUID | None = None,
+    cfg: ExamsSettings | None = None,
 ) -> dict[str, int]:
-    """Works the results out from approved sheets and approved supplementary marks. On a
-    published plan only one pupil's result may be worked out again, when a supplementary
-    mark of theirs is approved; anything else waits until the plan is unpublished."""
+    """Works the results out from approved sheets and approved supplementary marks, for
+    the pupils in each section on the plan's last day (exam_day). A result left from a
+    pupil no longer in that list is removed. On published sections only one pupil's
+    result may be worked out again, when a supplementary mark of theirs is approved;
+    anything else waits until the results are unpublished."""
     if only is None:
-        not_published(plan, "work the results out again")
+        not_published(plan, "work the results out again", [s.id for s in sections])
+    day = await exam_day(db, plan, on)
     comps = await components(db, plan.id)
     ecomps = [engine.Comp(c.code, c.kind, c.max_marks, c.weight) for c in comps]
     scale = await db.get(GradeScale, plan.scale_id)
     assert scale is not None
     cls = await db.get(SchoolClass, plan.class_id)
     assert cls is not None
-    codes = {s.id: s.code for s in (await db.execute(select(Subject))).scalars()}
+    all_subjects = list((await db.execute(select(Subject))).scalars())
+    codes = {s.id: s.code for s in all_subjects}
+    languages = frozenset(s.code for s in all_subjects if s.kind == "language")
+    rules = rules_for(cfg, cls)
+    graced: list[dict[str, Any]] = []
     supp: dict[uuid.UUID, dict[str, tuple[Decimal | None, Decimal, bool]]] = {}
     for m in (
         await db.execute(
@@ -579,8 +681,17 @@ async def compute(
     counts: dict[str, int] = {}
     for section in sections:
         lines = await subject_lines(db, cls, section)
-        people = await roster(db, section, on)
+        people = await roster(db, section, day)
         chosen = await choices_of(db, [e.id for _, _, e in people])
+        if only is None:
+            await db.execute(
+                delete(ExamResult).where(
+                    ExamResult.plan_id == plan.id,
+                    ExamResult.section_id == section.id,
+                    ExamResult.published.is_(False),
+                    ExamResult.student_id.not_in([st.id for st, _, _ in people] or [uuid7()]),
+                )
+            )
         sheets = {
             (s.component_id, s.subject_id): s
             for s in (
@@ -628,19 +739,24 @@ async def compute(
                         plan.pass_each_kind,
                     )
                 )
-            pct, grade, result, missing = engine.overall(subs, scale.bands, plan.supplementary_max)
+            o = engine.settle(subs, scale.bands, plan.supplementary_max, rules, languages)
+            pct, grade, result, missing = o.percent, o.grade, o.result, o.missing
             subject_rows: list[dict[str, Any]] = [
                 {
                     "subject": s.subject,
                     "percent": str(s.percent) if s.percent is not None else None,
                     "grade": s.grade,
-                    "passed": s.passed,
+                    "passed": True if s.subject in o.grace else s.passed,
                     "parts": s.parts,
                     "missing": s.missing,
                     **({"exempt": True} if s.exempt else {}),
+                    **({"left_out": True} if s.subject in o.left_out else {}),
+                    **({"grace": o.grace[s.subject]} if s.subject in o.grace else {}),
                 }
                 for s in subs
             ]
+            if o.grace:
+                graced.append({"student_id": str(st.id), "grace": o.grace})
             outcomes = {
                 subject: engine.with_supplementary(
                     ecomps,
@@ -680,36 +796,142 @@ async def compute(
                 )
             )
             counts[result] = counts.get(result, 0) + 1
+    if graced:
+        await audit(
+            db,
+            "exams.grace.given",
+            target_type="assessment_plan",
+            target_id=plan.id,
+            school_id=plan.school_id,
+            changes={
+                "max_marks": rules.grace_marks,
+                "max_subjects": rules.grace_subjects,
+                "pupils": graced,
+            },
+        )
     return counts
 
 
-async def publish(db: AsyncSession, plan: AssessmentPlan, actor_id: uuid.UUID | None) -> int:
-    from sqlalchemy import update
-
-    rows = list(
-        (await db.execute(select(ExamResult).where(ExamResult.plan_id == plan.id))).scalars()
+async def class_sections(db: AsyncSession, plan: AssessmentPlan) -> list[Section]:
+    return list(
+        (
+            await db.execute(
+                select(Section).where(Section.class_id == plan.class_id).order_by(Section.name)
+            )
+        ).scalars()
     )
-    if not rows:
-        raise Conflict("Work out the results first", code="exams.no_results")
-    if any(r.result == "incomplete" for r in rows):
-        raise Conflict(
-            "Some results are incomplete",
-            code="exams.incomplete",
-            details={"incomplete": sum(1 for r in rows if r.result == "incomplete")},
+
+
+async def readiness(
+    db: AsyncSession, plan: AssessmentPlan, sections: list[Section], on: date
+) -> list[dict[str, Any]]:
+    """For each section: the pupils due a result (those in it on the plan's last day), how
+    many have none worked out yet, and how many are incomplete."""
+    out = []
+    for sec in sections:
+        ids = {st.id for st, _, _ in await exam_roster(db, plan, sec, on)}
+        rows = [
+            r
+            for r in (
+                await db.execute(
+                    select(ExamResult).where(
+                        ExamResult.plan_id == plan.id, ExamResult.section_id == sec.id
+                    )
+                )
+            ).scalars()
+            if r.student_id in ids
+        ]
+        have = {r.student_id for r in rows}
+        out.append(
+            {
+                "section_id": str(sec.id),
+                "name": (sec.display_name or {}).get("en", sec.name),
+                "pupils": len(ids),
+                "not_worked_out": len(ids - have),
+                "incomplete": sum(1 for r in rows if r.result == "incomplete"),
+                "ready": not (ids - have) and all(r.result != "incomplete" for r in rows),
+                "published": str(sec.id) in {str(x) for x in plan.published_sections or []},
+            }
         )
-    await db.execute(update(ExamResult).where(ExamResult.plan_id == plan.id).values(published=True))
-    plan.published_at = datetime.now(UTC)
+    return out
+
+
+async def publish(
+    db: AsyncSession,
+    plan: AssessmentPlan,
+    actor_id: uuid.UUID | None,
+    on: date,
+    section_ids: list[uuid.UUID] | None = None,
+) -> int:
+    """Publishes every section of the class at once, or nothing: each pupil in each section
+    on the plan's last day needs a worked-out, complete result. With section_ids only
+    those sections are published (the rest later), and the choice is recorded. Results
+    for pupils no longer in a section are never published."""
+    every = await class_sections(db, plan)
+    if section_ids is not None:
+        wanted = {str(x) for x in section_ids}
+        chosen = [sec for sec in every if str(sec.id) in wanted]
+        if len(chosen) != len(wanted):
+            raise NotFound(code="record.not_found")
+    else:
+        chosen = every
+    shown = {str(x) for x in plan.published_sections or []}
+    todo = [sec for sec in chosen if str(sec.id) not in shown]
+    if not todo:
+        raise Conflict("These results are already published", code="exams.already_published")
+    report = await readiness(db, plan, todo, on)
+    if all(r["not_worked_out"] == r["pupils"] for r in report):
+        raise Conflict("Work out the results first", code="exams.no_results")
+    short = [r for r in report if not r["ready"]]
+    if short:
+        raise Conflict(
+            "Results aren't ready in every section",
+            code="exams.incomplete",
+            details={"incomplete": sum(r["incomplete"] for r in short), "sections": short},
+        )
+    n = 0
+    for sec in todo:
+        ids = [st.id for st, _, _ in await exam_roster(db, plan, sec, on)]
+        if not ids:
+            continue
+        res = await db.execute(
+            update(ExamResult)
+            .where(
+                ExamResult.plan_id == plan.id,
+                ExamResult.section_id == sec.id,
+                ExamResult.student_id.in_(ids),
+            )
+            .values(published=True)
+        )
+        n += res.rowcount or 0  # type: ignore[attr-defined]
+    plan.published_sections = sorted(shown | {str(sec.id) for sec in todo})
+    plan.published_at = plan.published_at or datetime.now(UTC)
+    plan.updated_by = actor_id
+    partial = len(plan.published_sections) < len(every)
     await emit(
-        db, "exams.results.published", {"plan_id": str(plan.id), "school_id": str(plan.school_id)}
+        db,
+        "exams.results.published",
+        {
+            "plan_id": str(plan.id),
+            "school_id": str(plan.school_id),
+            "section_ids": [str(sec.id) for sec in todo],
+            "round": datetime.now(UTC).isoformat(),
+        },
     )
     await audit(
         db,
         "exams.results.published",
         target_type="assessment_plan",
         target_id=plan.id,
-        changes={"results": len(rows)},
+        school_id=plan.school_id,
+        changes={
+            "results": n,
+            "sections": [str(sec.id) for sec in todo],
+            "chosen": section_ids is not None,
+            "partial": partial,
+        },
     )
-    return len(rows)
+    return n
 
 
 async def unpublish(
@@ -717,16 +939,16 @@ async def unpublish(
 ) -> int:
     """Takes published results back, so marks can be corrected and worked out again.
     Families stop seeing them until they are published again."""
-    from sqlalchemy import update
-
     if plan.published_at is None:
         raise Conflict("These results aren't published", code="exams.not_published")
+    was = list(plan.published_sections or [])
     res = await db.execute(
         update(ExamResult)
         .where(ExamResult.plan_id == plan.id, ExamResult.published.is_(True))
         .values(published=False)
     )
     plan.published_at = None
+    plan.published_sections = []
     plan.updated_by = actor_id
     n = res.rowcount or 0  # type: ignore[attr-defined]
     await emit(
@@ -739,12 +961,13 @@ async def unpublish(
         "exams.results.unpublished",
         target_type="assessment_plan",
         target_id=plan.id,
-        changes={"results": n, "reason": reason},
+        changes={"results": n, "reason": reason, "sections": was},
     )
     return n
 
 
 def result_out(r: ExamResult) -> dict[str, Any]:
+    grace = {s["subject"]: s["grace"] for s in r.subjects if s.get("grace")}
     return {
         "student_id": str(r.student_id),
         "section_id": str(r.section_id),
@@ -754,6 +977,8 @@ def result_out(r: ExamResult) -> dict[str, Any]:
         "result": r.result,
         "missing": r.missing,
         "published": r.published,
+        "grace": grace,
+        "left_out": [s["subject"] for s in r.subjects if s.get("left_out")],
     }
 
 
@@ -772,6 +997,10 @@ RESULT_TEXT = {
 def _subject_note(s: dict[str, Any]) -> str:
     if s.get("exempt"):
         return ""
+    if s.get("left_out"):
+        return "  (not counted: outside the best five)"
+    if s.get("grace"):
+        return f"  (passed with {s['grace']} grace marks)"
     sup = s.get("supplementary")
     if sup:
         return (
@@ -782,7 +1011,14 @@ def _subject_note(s: dict[str, Any]) -> str:
     return "" if s.get("passed") else "  (not passed)"
 
 
-async def report_card(db: AsyncSession, plan: AssessmentPlan, r: ExamResult) -> bytes:
+async def report_card(
+    db: AsyncSession,
+    plan: AssessmentPlan,
+    r: ExamResult,
+    attendance: "AttendanceSettings | None" = None,
+) -> bytes:
+    """The pupil's report card. Attendance counts by the school's own attendance rules, up
+    to the plan's last day (or today, while the exams still run)."""
     student = await db.get(Student, r.student_id)
     assert student is not None
     person = await db.get(Person, student.person_id)
@@ -821,9 +1057,9 @@ async def report_card(db: AsyncSession, plan: AssessmentPlan, r: ExamResult) -> 
         from app.modules.attendance.settings import AttendanceSettings
 
         if year is not None:
-            t = (await summary.tallies(db, year, today(), AttendanceSettings(), [student.id])).get(
-                student.id
-            )
+            upto = await exam_day(db, plan, today())
+            rules = attendance or AttendanceSettings()
+            t = (await summary.tallies(db, year, upto, rules, [student.id])).get(student.id)
             if t is not None and t.teaching_days:
                 lines.append(
                     (

@@ -3,7 +3,7 @@ per component, section and subject, results worked out from approved sheets, and
 holistic progress card inputs."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -35,6 +35,12 @@ class AssessmentPlan(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     best_of: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
     status: Mapped[str] = mapped_column(String(10), default="active")
     published_at: Mapped[datetime | None] = mapped_column(default=None)
+    # the last day the exams cover; pupils in a section that day get its results
+    ends_on: Mapped[date | None] = mapped_column(default=None)
+    # sections whose results families see
+    published_sections: Mapped[list[Any]] = mapped_column(
+        server_default=text("'[]'::jsonb"), default=list
+    )
 
 
 class AssessmentComponent(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):

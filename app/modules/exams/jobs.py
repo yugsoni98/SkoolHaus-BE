@@ -13,6 +13,7 @@ from app.core.jobs.service import Progress, job_kind
 from app.modules.academic.models import Section
 from app.modules.exams import service
 from app.modules.exams.models import AssessmentPlan
+from app.modules.exams.settings import ExamsSettings
 
 COMPUTE = "exams.compute"
 
@@ -24,6 +25,9 @@ async def compute(db: AsyncSession, job: Job, progress: Progress) -> dict[str, A
     sections = list((await db.execute(select(Section).where(Section.id.in_(ids)))).scalars())
     if plan is None or not sections:
         raise NotFound(code="record.not_found")
+    cfg = ExamsSettings.model_validate(job.params.get("settings") or {})
     return {
-        "counts": await service.compute(db, plan, sections, date.fromisoformat(job.params["on"]))
+        "counts": await service.compute(
+            db, plan, sections, date.fromisoformat(job.params["on"]), cfg=cfg
+        )
     }

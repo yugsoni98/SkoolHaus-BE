@@ -81,10 +81,14 @@ class Notice(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
 
     title: Mapped[dict[str, str]]
     body: Mapped[dict[str, str]]
-    audience: Mapped[str] = mapped_column(String(10))  # school, classes, sections, staff
+    audience: Mapped[str] = mapped_column(String(10))  # school, classes, sections, staff, results
     class_ids: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
     section_ids: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
     needs_ack: Mapped[bool] = mapped_column(default=False)
+    # push, whatsapp, sms: tried in the school's order for each person; push by default
+    channels: Mapped[list[Any]] = mapped_column(
+        server_default=text("'[\"push\"]'::jsonb"), default=lambda: ["push"]
+    )
     status: Mapped[str] = mapped_column(String(10), default="draft")
     published_at: Mapped[datetime | None] = mapped_column(default=None)
     published_by: Mapped[uuid.UUID | None] = mapped_column(default=None)

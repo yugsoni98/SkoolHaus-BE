@@ -2,7 +2,7 @@
 board exports and the holistic progress card."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -30,8 +30,10 @@ from app.modules.exams.models import (
     MarkSheet,
     SupplementaryMark,
 )
+from app.modules.exams.settings import ExamsSettings
 from app.modules.people.models import Enrolment, Student
 from app.modules.people.students import full_name
+from app.modules.platform import settings_store
 
 router = APIRouter()
 
@@ -80,6 +82,30 @@ async def _sheet(
     section = await db.get(Section, sheet.section_id)
     assert comp is not None and section is not None  # noqa: PT018
     return sheet, comp, section
+
+
+async def exam_rules(
+    request: Request, db: TenantDB, org_id: uuid.UUID, school_id: uuid.UUID
+) -> ExamsSettings:
+    cfg: ExamsSettings = await settings_store.read(
+        db, request.app.state.registry, org_id, school_id, "exams"
+    )
+    return cfg
+
+
+async def attendance_rules(
+    request: Request, db: TenantDB, org_id: uuid.UUID, school_id: uuid.UUID
+) -> Any:
+    return await settings_store.read(
+        db, request.app.state.registry, org_id, school_id, "attendance"
+    )
+
+
+async def _day(db: TenantDB, comp: AssessmentComponent) -> date:
+    """The day a sheet's pupils are listed for: the plan's last day, or today before it."""
+    plan = await db.get(AssessmentPlan, comp.plan_id)
+    assert plan is not None
+    return await service.exam_day(db, plan, today())
 
 
 async def _may_enter(db: TenantDB, actor: Actor, section: Section, subject_id: uuid.UUID) -> None:
@@ -261,6 +287,7 @@ class PlanIn(BaseModel):
     supplementary_max: int = Field(default=1, ge=0, le=5)
     components: list[ComponentIn] = Field(min_length=1, max_length=20)
     best_of: list[BestOfIn] = Field(default=[], max_length=5)
+    ends_on: date | None = None  # the last day of these exams; default the last term's end
 
 
 @router.post("/plans", status_code=201, dependencies=[require(PLAN)])
@@ -287,8 +314,78 @@ async def add_plan(body: PlanIn, actor: CurrentActor, db: TenantDB) -> dict[str,
         [c.model_dump() for c in body.components],
         [{"of": g.of, "count": g.count, "weight": str(g.weight)} for g in body.best_of],
         actor.account_id,
+        body.ends_on,
     )
     return await service.plan_out(db, plan)
+
+
+class PlanEditIn(BaseModel):
+    ends_on: date | None = None
+
+
+@router.patch("/plans/{plan_id}", dependencies=[require(PLAN)])
+async def edit_plan(
+    plan_id: uuid.UUID, body: PlanEditIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Sets the last day the plan's exams cover."""
+    not_during_support(actor)
+    plan = await _plan(db, actor, plan_id, PLAN)
+    await service.set_ends_on(db, plan, body.ends_on, actor.account_id)
+    return await service.plan_out(db, plan)
+
+
+# Exam settings ----------------------------------------------------------------------------
+
+
+@router.get("/settings", dependencies=[require(READ)])
+async def get_exam_settings(
+    school_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    if not actor.scope_for(READ).touches_school(school_id):
+        raise NotFound(code="record.not_found")
+    cfg = await exam_rules(request, db, actor.org_id, school_id)
+    return {"school_id": str(school_id), **cfg.model_dump(mode="json")}
+
+
+class ExamSettingsIn(BaseModel):
+    school_id: uuid.UUID
+    best_of_five: bool | None = None
+    best_of_five_grades: list[str] | None = Field(default=None, max_length=20)
+    best_of_five_languages: int | None = Field(default=None, ge=0, le=2)
+    grace_marks: bool | None = None
+    grace_max_marks: int | None = Field(default=None, ge=1, le=20)
+    grace_max_subjects: int | None = Field(default=None, ge=1, le=5)
+    results_notice: bool | None = None
+    results_by_sms_whatsapp: bool | None = None
+
+
+@router.put("/settings", dependencies=[require(PLAN)])
+async def put_exam_settings(
+    body: ExamSettingsIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """The school's own exam rules: best of five, grace marks and telling families about
+    results. Each change is recorded."""
+    not_during_support(actor)
+    _school(actor, PLAN, body.school_id)
+    from app.modules.platform.lists import GRADE_CODES
+
+    if body.best_of_five_grades is not None and not set(body.best_of_five_grades) <= set(
+        GRADE_CODES
+    ):
+        raise ValidationFailed("Unknown class", code="exams.grades")
+    for key, value in body.model_dump(exclude={"school_id"}, exclude_none=True).items():
+        await settings_store.write(
+            db,
+            request.app.state.registry,
+            actor.org_id,
+            body.school_id,
+            "exams",
+            key,
+            value,
+            actor.account_id,
+        )
+    cfg = await exam_rules(request, db, actor.org_id, body.school_id)
+    return {"school_id": str(body.school_id), **cfg.model_dump(mode="json")}
 
 
 @router.get("/plans", dependencies=[require(READ)])
@@ -329,7 +426,7 @@ async def open_sheet(
         raise NotFound(code="record.not_found")
     await _may_enter(db, actor, section, subject_id)
     sheet = await service.sheet_for(db, comp, section, subject_id)
-    return await service.sheet_out(db, sheet, comp, section, today())
+    return await service.sheet_out(db, sheet, comp, section, await _day(db, comp))
 
 
 class MarkIn(BaseModel):
@@ -351,10 +448,11 @@ async def save_marks(
     not_during_support(actor)
     sheet, comp, section = await _sheet(db, sheet_id)
     await _may_enter(db, actor, section, sheet.subject_id)
+    day = await _day(db, comp)
     n = await service.save_marks(
-        db, sheet, comp, section, [m.model_dump() for m in body.marks], today(), actor.account_id
+        db, sheet, comp, section, [m.model_dump() for m in body.marks], day, actor.account_id
     )
-    return {"saved": n, **await service.sheet_out(db, sheet, comp, section, today())}
+    return {"saved": n, **await service.sheet_out(db, sheet, comp, section, day)}
 
 
 def _n(d: Decimal) -> str:
@@ -376,7 +474,7 @@ async def download_sheet(
     """The sheet's pupils with any marks so far, to fill in offline and upload back."""
     sheet, comp, section = await _sheet(db, sheet_id)
     await _may_enter(db, actor, section, sheet.subject_id)
-    people = await service.takers(db, section, sheet.subject_id, today())
+    people = await service.takers(db, section, sheet.subject_id, await _day(db, comp))
     entries = {
         e.student_id: e
         for e in (
@@ -442,7 +540,7 @@ async def upload_sheet(
         )
     by_number = {
         st.admission_number.strip().lower(): st
-        for st, _, _ in await service.takers(db, section, sheet.subject_id, today())
+        for st, _, _ in await service.takers(db, section, sheet.subject_id, await _day(db, comp))
     }
 
     def cell(r: list[str], i: int | None) -> str:
@@ -500,7 +598,7 @@ async def upload_sheet(
         )
         return out
     out["saved"] = await service.save_marks(
-        db, sheet, comp, section, marks, today(), actor.account_id, via="upload"
+        db, sheet, comp, section, marks, await _day(db, comp), actor.account_id, via="upload"
     )
     return out
 
@@ -508,9 +606,9 @@ async def upload_sheet(
 @router.post("/sheets/{sheet_id}/submit", dependencies=[require(ENTER)])
 async def submit_sheet(sheet_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
     not_during_support(actor)
-    sheet, _comp, section = await _sheet(db, sheet_id)
+    sheet, comp, section = await _sheet(db, sheet_id)
     await _may_enter(db, actor, section, sheet.subject_id)
-    await service.submit(db, sheet, section, today(), actor.account_id)
+    await service.submit(db, sheet, section, await _day(db, comp), actor.account_id)
     return {"id": str(sheet.id), "status": sheet.status}
 
 
@@ -572,6 +670,7 @@ class ComputeIn(BaseModel):
 async def compute(
     plan_id: uuid.UUID,
     body: ComputeIn,
+    request: Request,
     response: Response,
     actor: CurrentActor,
     db: TenantDB,
@@ -590,7 +689,9 @@ async def compute(
     ]
     if not sections:
         raise NotFound(code="record.not_found")
+    cfg = await exam_rules(request, db, actor.org_id, plan.school_id)
     if background:
+        service.not_published(plan, "work the results out again", [s.id for s in sections])
         job = await jobs.enqueue(
             db,
             exam_jobs.COMPUTE,
@@ -598,6 +699,7 @@ async def compute(
                 "plan_id": str(plan.id),
                 "section_ids": [str(x.id) for x in sections],
                 "on": today().isoformat(),
+                "settings": cfg.model_dump(mode="json"),
             },
             org_id=actor.org_id,
             account_id=actor.account_id,
@@ -605,7 +707,7 @@ async def compute(
         )
         response.status_code = 202
         return jobs.accepted(job)
-    counts = await service.compute(db, plan, sections, today())
+    counts = await service.compute(db, plan, sections, today(), cfg=cfg)
     await audit(
         db,
         "exams.results.computed",
@@ -675,7 +777,11 @@ class SupplementaryIn(BaseModel):
 
 
 def _failed(r: ExamResult) -> list[str]:
-    return [s["subject"] for s in r.subjects if not s.get("passed") and not s.get("exempt")]
+    return [
+        s["subject"]
+        for s in r.subjects
+        if not s.get("passed") and not s.get("exempt") and not s.get("left_out")
+    ]
 
 
 def _supp_out(m: SupplementaryMark) -> dict[str, Any]:
@@ -821,7 +927,12 @@ async def put_supplementary(
     dependencies=[require(APPROVE)],
 )
 async def approve_supplementary(
-    plan_id: uuid.UUID, student_id: uuid.UUID, subject: str, actor: CurrentActor, db: TenantDB
+    plan_id: uuid.UUID,
+    student_id: uuid.UUID,
+    subject: str,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
 ) -> dict[str, Any]:
     """A second person approves a supplementary mark; the pupil's result is then worked out
     again. On published results the new result shows to the family straight away."""
@@ -849,7 +960,8 @@ async def approve_supplementary(
     )
     section = await db.get(Section, r.section_id)
     assert section is not None
-    await service.compute(db, plan, [section], today(), only=student_id)
+    cfg = await exam_rules(request, db, actor.org_id, plan.school_id)
+    await service.compute(db, plan, [section], today(), only=student_id, cfg=cfg)
     await db.refresh(r)
     return service.result_out(r)
 
@@ -869,17 +981,43 @@ async def unpublish(
     return {"unpublished": n}
 
 
+class PublishIn(BaseModel):
+    # Only these sections, the rest later; left out, every section of the class at once.
+    section_ids: list[uuid.UUID] | None = Field(default=None, min_length=1, max_length=50)
+
+
+@router.get("/plans/{plan_id}/readiness", dependencies=[require(READ)])
+async def readiness(plan_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    """Each section: pupils due a result, how many aren't worked out or are incomplete,
+    and whether it's published."""
+    plan = await _plan(db, actor, plan_id, READ, whole_school=False)
+    scope = actor.scope_for(READ)
+    secs = [
+        s
+        for s in await service.class_sections(db, plan)
+        if scope.covers_section(plan.school_id, s.id)
+    ]
+    return {
+        "ends_on": (await service.plan_end(db, plan)).isoformat(),
+        "sections": await service.readiness(db, plan, secs, today()),
+    }
+
+
 @router.post("/plans/{plan_id}/publish", dependencies=[require(PUBLISH)])
-async def publish(plan_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+async def publish(
+    plan_id: uuid.UUID, actor: CurrentActor, db: TenantDB, body: PublishIn | None = None
+) -> dict[str, Any]:
     not_during_support(actor)
     plan = await _plan(db, actor, plan_id, PUBLISH)
-    n = await service.publish(db, plan, actor.account_id)
+    n = await service.publish(
+        db, plan, actor.account_id, today(), body.section_ids if body else None
+    )
     return {"published": n}
 
 
 @router.get("/plans/{plan_id}/students/{student_id}/report-card.pdf", dependencies=[require(READ)])
 async def report_card(
-    plan_id: uuid.UUID, student_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+    plan_id: uuid.UUID, student_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
 ) -> Response:
     plan = await _plan(db, actor, plan_id, READ, whole_school=False)
     r = (
@@ -900,8 +1038,9 @@ async def report_card(
         school_id=plan.school_id,
         plan_id=plan.id,
     )
+    att = await attendance_rules(request, db, actor.org_id, plan.school_id)
     return Response(
-        await service.report_card(db, plan, r),
+        await service.report_card(db, plan, r, att),
         media_type="application/pdf",
         headers={"Content-Disposition": 'inline; filename="report-card.pdf"'},
     )
