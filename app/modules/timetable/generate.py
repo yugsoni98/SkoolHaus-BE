@@ -27,7 +27,7 @@ from app.modules.academic.models import (
     TeachingAssignment,
 )
 from app.modules.timetable.models import BellSchedule, Timetable, TimetableSlot
-from app.modules.timetable.service import period_numbers
+from app.modules.timetable.service import other_school_busy, period_numbers, period_times
 from app.modules.timetable.settings import TimetableSettings
 
 
@@ -163,13 +163,17 @@ async def lessons_for(
 def place(
     lessons: list[Lesson],
     days: list[int],
-    periods: list[int],
+    periods: dict[int, list[int]],
     settings: TimetableSettings,
     locked: list[TimetableSlot],
     seed: int,
+    blocked: set[tuple[uuid.UUID, int, int]] | None = None,
 ) -> tuple[list[tuple[Lesson, int, int]], list[tuple[Lesson, str]]]:
+    """periods: each day's own periods (a half day has fewer). blocked: (teacher, day,
+    period) when a teacher is teaching in another school."""
     rng = random.Random(seed)  # noqa: S311 - ordering only, not security
     board = Board(settings)
+    board.teacher |= blocked or set()
     for s in locked:  # locked slots are on the board first
         key = s.group_id or s.subject_id
         board.put(
@@ -208,8 +212,8 @@ def place(
         )
         why = "section"
         for d in order:
-            for p in periods:
-                r = board.fits(les, d, p, periods)
+            for p in periods[d]:
+                r = board.fits(les, d, p, periods[d])
                 if r is None:
                     board.put(les, d, p)
                     placed.append((les, d, p))
@@ -222,6 +226,21 @@ def place(
         else:
             missed.append((les, why))
     return placed, missed
+
+
+async def _busy_elsewhere(
+    db: AsyncSession, tt: Timetable, bells: BellSchedule, lessons: list[Lesson]
+) -> set[tuple[uuid.UUID, int, int]]:
+    """The periods of this schedule when a teacher is teaching in another school of the
+    organisation, so the solver leaves them free."""
+    teachers = {t for les in lessons for _, t in les.members if t}
+    out: set[tuple[uuid.UUID, int, int]] = set()
+    busy = await other_school_busy(db, tt, teachers)
+    for t, day, start, end, _school in busy:
+        for n, (a, b) in period_times(bells, day).items():
+            if a < end and start < b:
+                out.add((t, day, n))
+    return out
 
 
 REASONS = {
@@ -238,8 +257,10 @@ async def generate(
     bells = await db.get(BellSchedule, tt.bell_schedule_id)
     assert year is not None
     assert bells is not None
-    days, periods = sorted(int(d) for d in bells.days), sorted(period_numbers(bells))
+    days = sorted(int(d) for d in bells.days)
+    periods = {d: sorted(period_numbers(bells, d)) for d in days}
     lessons, gaps = await lessons_for(db, year)
+    blocked = await _busy_elsewhere(db, tt, bells, lessons)
     locked = list(
         (
             await db.execute(
@@ -251,7 +272,7 @@ async def generate(
     )
     best: tuple[list[tuple[Lesson, int, int]], list[tuple[Lesson, str]]] | None = None
     for seed in range(settings.tries):
-        got = place(lessons, days, periods, settings, locked, seed)
+        got = place(lessons, days, periods, settings, locked, seed, blocked)
         if best is None or len(got[1]) < len(best[1]):
             best = got
         if not got[1]:

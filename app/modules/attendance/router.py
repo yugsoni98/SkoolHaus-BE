@@ -308,8 +308,9 @@ async def daily(
     actor: CurrentActor,
     db: TenantDB,
 ) -> dict[str, Any]:
-    """Marks per day across the sections this person can see, for dashboards. Only the
-    day's main register (period 0) counts."""
+    """Marks per day across the sections this person can see, for dashboards. One register
+    counts per section and day: the daily one (period 0), or in a period-wise school the
+    first period taken that day."""
     from sqlalchemy import func, select
 
     from app.modules.attendance.models import AttendanceMark, AttendanceSession
@@ -326,13 +327,28 @@ async def daily(
             raise NotFound(code="record.not_found")
         sections = sections.where(Section.id.in_(scope.sections))
     section_ids = list((await db.execute(sections)).scalars())
-    live = (
+    taken_here = (
         AttendanceSession.year_id == year.id,
-        AttendanceSession.period == 0,
         AttendanceSession.section_id.in_(section_ids),
         AttendanceSession.on_date >= start,
         AttendanceSession.on_date <= end,
         AttendanceSession.voided_at.is_(None),
+    )
+    first = (
+        select(
+            AttendanceSession.section_id.label("sec"),
+            AttendanceSession.on_date.label("on"),
+            func.min(AttendanceSession.period).label("period"),
+        )
+        .where(*taken_here)
+        .group_by(AttendanceSession.section_id, AttendanceSession.on_date)
+        .subquery()
+    )
+    live = (
+        *taken_here,
+        AttendanceSession.section_id == first.c.sec,
+        AttendanceSession.on_date == first.c.on,
+        AttendanceSession.period == first.c.period,
     )
     found = (
         await db.execute(
@@ -502,11 +518,28 @@ async def _staff(db: TenantDB, actor: Actor, staff_id: uuid.UUID, code: str) -> 
 
 @router.get("/staff/day", dependencies=[require(STAFF_R)])
 async def staff_day(
-    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB, on: date | None = None
+    school_id: uuid.UUID,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    on: date | None = None,
 ) -> dict[str, object]:
+    """Each person's day, with what needs a look: missing out, late, leave clashes and
+    punches a machine's wrong clock made, which are kept but not counted."""
     _school(actor, STAFF_R, school_id)
     day = on or sheet.today()
-    return {"date": day.isoformat(), "items": await staffdays.day_list(db, school_id, day)}
+    s = await att_settings(request, db, actor, school_id)
+    return {
+        "date": day.isoformat(),
+        "rules": {
+            "day_starts": s.staff_day_starts,
+            "late_grace_minutes": s.staff_late_grace_minutes,
+            "double_tap_minutes": s.punch_double_tap_minutes,
+            "future_minutes": s.punch_future_minutes,
+            "half_day_hours": s.staff_half_day_hours,
+        },
+        "items": await staffdays.day_list(db, school_id, day, s),
+    }
 
 
 @router.put("/staff/day", dependencies=[require(STAFF_W)])
@@ -554,9 +587,8 @@ async def decide_staff_leave(
     if row is None or row.staff_id is None:
         raise NotFound(code="record.not_found")
     await _staff(db, actor, row.staff_id, STAFF_W)
-    return leave.leave_out(
-        await staffdays.decide_leave(db, row, body.approve, body.note, actor.account_id)
-    )
+    done, info = await staffdays.decide_leave(db, row, body.approve, body.note, actor.account_id)
+    return leave.leave_out(done) | info
 
 
 # Punch machines -------------------------------------------------------------------------
@@ -677,15 +709,33 @@ async def new_device_key(device_id: uuid.UUID, actor: CurrentActor, db: TenantDB
 async def list_devices(
     school_id: uuid.UUID, actor: CurrentActor, db: TenantDB
 ) -> dict[str, object]:
-    from sqlalchemy import select
+    from sqlalchemy import func, select
+
+    from app.modules.attendance.models import DevicePunch
 
     _school(actor, DEVICE, school_id)
     rows = await db.execute(select(AttendanceDevice).where(AttendanceDevice.school_id == school_id))
-    return {"items": [_device_out(d) for d in rows.scalars()]}
+    # punches a wrong clock made: kept, but counted nowhere until the clock is fixed
+    flagged = dict(
+        (
+            await db.execute(
+                select(DevicePunch.device_id, func.count())
+                .where(DevicePunch.school_id == school_id, DevicePunch.flag.is_not(None))
+                .group_by(DevicePunch.device_id)
+            )
+        ).all()
+    )
+    return {
+        "items": [
+            _device_out(d) | {"clock_flagged": int(flagged.get(d.id, 0))} for d in rows.scalars()
+        ]
+    }
 
 
 @router.put("/device-users", dependencies=[require(DEVICE)])
-async def set_device_user(body: DeviceUserIn, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+async def set_device_user(
+    body: DeviceUserIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
     """Which person a user id on the machines stands for."""
     from sqlalchemy.dialects.postgresql import insert
 
@@ -735,19 +785,63 @@ async def set_device_user(body: DeviceUserIn, actor: CurrentActor, db: TenantDB)
         "staff_id": str(body.staff_id) if body.staff_id else None,
         "student_id": str(body.student_id) if body.student_id else None,
     }
+    redone = await _rematch_punches(request, db, actor, body, old.staff_id if old else None)
     await audit(
         db,
         "attendance.device_user.matched",
         target_type="device_user",
         target_id=old.id if old else None,
         school_id=body.school_id,
-        changes={"machine_user_id": body.pin, "from": was, "to": now},
+        changes={"machine_user_id": body.pin, "from": was, "to": now, "days_redone": redone},
     )
     return {
         "pin": body.pin,
         "staff_id": str(body.staff_id) if body.staff_id else None,
         "student_id": str(body.student_id) if body.student_id else None,
+        "days_redone": redone,
     }
+
+
+async def _rematch_punches(
+    request: Request,
+    db: TenantDB,
+    actor: Actor,
+    body: DeviceUserIn,
+    old_staff_id: uuid.UUID | None,
+) -> int:
+    """Punches the machines sent under this user id, before it was matched or while it
+    stood for someone else, now belong to the person it stands for; the staff days of
+    both are worked out again."""
+    from sqlalchemy import select, update
+
+    from app.core.clock import school_date
+    from app.modules.attendance.models import DevicePunch
+
+    found = (
+        await db.execute(
+            select(DevicePunch.punched_at, DevicePunch.flag).where(
+                DevicePunch.school_id == body.school_id, DevicePunch.pin == body.pin
+            )
+        )
+    ).all()
+    if not found:
+        return 0
+    await db.execute(
+        update(DevicePunch)
+        .where(DevicePunch.school_id == body.school_id, DevicePunch.pin == body.pin)
+        .values(staff_id=body.staff_id, student_id=body.student_id)
+    )
+    dates = sorted({school_date(at) for at, flag in found if flag is None})
+    s = await att_settings(request, db, actor, body.school_id)
+    redone = 0
+    for sid in {old_staff_id, body.staff_id} - {None}:
+        staff = await db.get(StaffProfile, sid)
+        if staff is None:
+            continue
+        for on in dates:
+            await staffdays.rebuild_day(db, staff, on, s)
+        redone += len(dates)
+    return redone
 
 
 class DevicePatch(BaseModel):

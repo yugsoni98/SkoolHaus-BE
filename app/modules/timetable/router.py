@@ -69,6 +69,15 @@ class BellIn(BaseModel):
     days: list[int] = Field(default=[0, 1, 2, 3, 4, 5], max_length=7)
     periods: list[dict[str, Any]] = Field(min_length=1, max_length=24)
     is_default: bool = True
+    # a shorter day, such as a Saturday half day, with its own bell times
+    half_days: list[int] = Field(default=[], max_length=7)
+    half_day_periods: list[dict[str, Any]] = Field(default=[], max_length=24)
+
+
+class BellPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    half_days: list[int] = Field(default=[], max_length=7)
+    half_day_periods: list[dict[str, Any]] = Field(default=[], max_length=24)
 
 
 class RoomIn(BaseModel):
@@ -87,6 +96,8 @@ def _bell_out(b: BellSchedule) -> dict[str, Any]:
         "days": b.days,
         "periods": b.periods,
         "is_default": b.is_default,
+        "half_days": b.half_days or [],
+        "half_day_periods": b.half_day_periods or [],
     }
 
 
@@ -97,6 +108,9 @@ async def add_bells(body: BellIn, actor: CurrentActor, db: TenantDB) -> dict[str
     not_during_support(actor)
     year = await _year(db, actor, body.year_id, MANAGE)
     periods = service.check_bells(body.days, body.periods)
+    half_days, half = service.check_half_day(
+        body.days, periods, body.half_days, body.half_day_periods
+    )
     if body.is_default:
         await db.execute(
             update(BellSchedule).where(BellSchedule.year_id == year.id).values(is_default=False)
@@ -110,6 +124,8 @@ async def add_bells(body: BellIn, actor: CurrentActor, db: TenantDB) -> dict[str
         days=sorted(body.days),
         periods=periods,
         is_default=body.is_default,
+        half_days=half_days,
+        half_day_periods=half,
         created_by=actor.account_id,
     )
     db.add(b)
@@ -121,6 +137,58 @@ async def add_bells(body: BellIn, actor: CurrentActor, db: TenantDB) -> dict[str
         target_id=b.id,
         school_id=b.school_id,
         changes={k: v for k, v in _bell_out(b).items() if k != "id"},
+    )
+    return _bell_out(b)
+
+
+@router.patch("/bell-schedules/{bell_id}", dependencies=[require(MANAGE)])
+async def edit_bells(
+    bell_id: uuid.UUID, body: BellPatch, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Rename a bell schedule or set its half day. The published timetable must still fit:
+    a half day that would cut periods it uses is refused with those periods."""
+    from app.core.http.errors import Conflict
+
+    not_during_support(actor)
+    b = await db.get(BellSchedule, bell_id)
+    if b is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, MANAGE, b.school_id)
+    half_days, half = service.check_half_day(
+        list(b.days), list(b.periods), body.half_days, body.half_day_periods
+    )
+    was = {"name": b.name, "half_days": b.half_days, "half_day_periods": b.half_day_periods}
+    trial = BellSchedule(days=b.days, periods=b.periods, half_days=half_days, half_day_periods=half)
+    cut = (
+        await db.execute(
+            select(TimetableSlot.day, TimetableSlot.period)
+            .join(Timetable, Timetable.id == TimetableSlot.timetable_id)
+            .where(Timetable.bell_schedule_id == b.id, Timetable.status == "published")
+            .distinct()
+        )
+    ).all()
+    lost = sorted({(d, p) for d, p in cut if p not in service.period_numbers(trial, d)})
+    if lost:
+        raise Conflict(
+            "The published timetable uses periods this half day would cut",
+            code="timetable.half_day_cuts",
+            details={"periods": [{"day": d, "period": p} for d, p in lost]},
+        )
+    if body.name:
+        b.name = body.name
+    b.half_days, b.half_day_periods = half_days, half
+    b.updated_by = actor.account_id
+    await db.flush()
+    await audit(
+        db,
+        "timetable.bells.changed",
+        target_type="bell_schedule",
+        target_id=b.id,
+        school_id=b.school_id,
+        changes={
+            "from": was,
+            "to": {"name": b.name, "half_days": half_days, "half_day_periods": half},
+        },
     )
     return _bell_out(b)
 
@@ -415,6 +483,14 @@ async def run_generate(
     return await tt_jobs.generate_and_audit(db, tt, s, actor.account_id)
 
 
+@router.get("/timetables/{tt_id}/clashes", dependencies=[require(READ)])
+async def list_clashes(tt_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    """What would stop this timetable being published, so it can be fixed first."""
+    tt = await _tt(db, actor, tt_id, READ)
+    found = await service.timetable_clashes(db, tt)
+    return {"timetable_id": str(tt.id), "clashes": found}
+
+
 @router.post("/timetables/{tt_id}/publish", dependencies=[require(PUBLISH)])
 async def publish(tt_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
     not_during_support(actor)
@@ -476,6 +552,24 @@ async def add_sub(body: SubIn, actor: CurrentActor, db: TenantDB) -> dict[str, A
         "section_id": str(row.section_id),
         "substitute_id": str(row.substitute_id),
     }
+
+
+class SubCancelIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=200)
+
+
+@router.post("/substitutions/{sub_id}/cancel", dependencies=[require(SUB)])
+async def cancel_sub(
+    sub_id: uuid.UUID, body: SubCancelIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Cancels cover; the covering teacher is told and the cancellation is audited."""
+    not_during_support(actor)
+    sub = await db.get(Substitution, sub_id)
+    if sub is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, SUB, sub.school_id)
+    await service.cancel_one(db, sub, body.reason, actor.account_id)
+    return {"id": str(sub_id), "cancelled": True}
 
 
 @router.get("/substitutions", dependencies=[require(READ)])

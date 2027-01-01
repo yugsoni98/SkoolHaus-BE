@@ -44,9 +44,21 @@ class Tally:
     def percent(self) -> float:
         return round(100 * self.present / self.teaching_days, 1) if self.teaching_days else 100.0
 
+    def days_short(self, minimum: int) -> int:
+        """School days the pupil must attend in a row to reach the minimum. Each day
+        attended adds a teaching day too, so the shortfall alone understates it: 60 of 100
+        days against 75% needs 60, not 15. With a 100% minimum no number of days is enough
+        once a day is missed, so the days missed are given."""
+        tenths = round(self.present * 10)
+        gap = minimum * self.teaching_days * 10 - 100 * tenths  # in thousandths of a day
+        if gap <= 0:
+            return 0
+        if minimum >= 100:
+            return int(-(-(self.teaching_days * 10 - tenths) // 10))
+        return int(-(-gap // ((100 - minimum) * 10)))
+
     def out(self, settings: AttendanceSettings) -> dict[str, Any]:
         pct = self.percent()
-        need = settings.minimum_percent / 100 * self.teaching_days - self.present
         return {
             "teaching_days": self.teaching_days,
             "present_days": self.present,
@@ -56,7 +68,9 @@ class Tally:
             "percent": pct,
             "minimum_percent": settings.minimum_percent,
             "below_minimum": pct < settings.minimum_percent,
-            "days_short": max(0, int(-(-need // 1))) if pct < settings.minimum_percent else 0,
+            "days_short": (
+                self.days_short(settings.minimum_percent) if pct < settings.minimum_percent else 0
+            ),
             "months": [
                 {"month": m, "teaching_days": int(v[0]), "present_days": v[1]}
                 for m, v in sorted(self.months.items())
