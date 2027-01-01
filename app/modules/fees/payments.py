@@ -2,7 +2,7 @@
 children when asked. A cheque counts only once it clears; a bounce reopens what it paid."""
 
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -13,6 +13,7 @@ from app.core.events.outbox import emit
 from app.core.files.sequences import format_number, next_number
 from app.core.http.errors import Conflict, NotFound, ValidationFailed
 from app.core.pdf import rupees, text_pdf
+from app.modules.access.actor import maker_checker
 from app.modules.audit.writer import audit
 from app.modules.fees import ledger
 from app.modules.fees.invoices import status_of
@@ -51,13 +52,23 @@ async def family(db: AsyncSession, student: Student) -> list[uuid.UUID]:
     return list(dict.fromkeys([student.id, *rows]))
 
 
+def financial_year(on: date) -> tuple[int, str]:
+    """India's financial year, April to March: 31 March 2027 is in 2026-27, 1 April 2027
+    starts 2027-28. Gives the starting year and the printed form."""
+    start = on.year if on.month >= 4 else on.year - 1
+    return start, f"{start}-{(start + 1) % 100:02d}"
+
+
 async def _receipt_number(
     db: AsyncSession, student: Student, settings: FeesSettings, on: date
 ) -> str:
+    """Receipts are numbered afresh each financial year. The sequence kind is new, so the
+    numbers kept by calendar year before this change don't run on into it."""
     school = await db.get(School, student.school_id)
     assert school is not None
-    seq = await next_number(db, student.org_id, student.school_id, "receipt", on.year)
-    return format_number(settings.receipt_pattern, short=school.code, year=on.year, seq=seq)
+    start, label = financial_year(on)
+    seq = await next_number(db, student.org_id, student.school_id, "receipt_fy", start)
+    return format_number(settings.receipt_pattern, short=school.code, year=label, seq=seq)
 
 
 async def allocate(
@@ -305,6 +316,9 @@ async def receipt_pdf(db: AsyncSession, pay: Payment) -> bytes:
         lines.append(("Subject to the cheque clearing.", 10, False))
     if pay.status == "bounced":
         lines.append(("CHEQUE BOUNCED - this receipt is void.", 12, True))
+    if pay.status == "cancelled":
+        lines.append(("CANCELLED - this receipt is void.", 12, True))
+        lines.append((f"Reason: {pay.cancel_reason or '-'}", 10, False))
     lines.append(("Computer-generated receipt.", 9, False))
     return text_pdf(lines, title=f"Receipt {pay.receipt_number}", logo=await logo_image(db, school))
 
@@ -322,6 +336,9 @@ def payment_out(p: Payment) -> dict[str, Any]:
         "unallocated": p.unallocated,
         "refunded": p.refunded,
         "payer_name": p.payer_name,
+        "cancel_reason": p.cancel_reason,
+        "cancel_pending": p.cancel_requested_by is not None and p.status != "cancelled",
+        "cancelled_at": p.cancelled_at.isoformat() if p.cancelled_at else None,
     }
 
 
@@ -383,3 +400,170 @@ async def apply_credit(db: AsyncSession, student_id: uuid.UUID) -> int:
             )
     await db.flush()
     return used
+
+
+async def release(db: AsyncSession, inv: Invoice, amount: int, actor_id: uuid.UUID | None) -> None:
+    """Take `amount` of what was paid on an invoice off it, newest payment first, and keep it
+    as credit on the payment it came from. Where that payment was made by a sibling's receipt,
+    the credit moves back to that sibling's account, where the payment sits."""
+    allocs = (
+        (
+            await db.execute(
+                select(PaymentAllocation)
+                .where(PaymentAllocation.invoice_id == inv.id)
+                .order_by(PaymentAllocation.created_at.desc(), PaymentAllocation.id.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    left = min(amount, inv.paid)
+    for a in allocs:
+        if left == 0:
+            break
+        take = min(left, a.amount)
+        pay = await db.get(Payment, a.payment_id, with_for_update=True)
+        assert pay is not None
+        pay.unallocated += take
+        a.amount -= take
+        if a.amount == 0:
+            await db.delete(a)
+        inv.paid -= take
+        left -= take
+        if pay.student_id != inv.student_id:
+            await ledger.post(
+                db,
+                inv.org_id,
+                inv.school_id,
+                date.today(),
+                f"Credit from {inv.number} back to receipt {pay.receipt_number}",
+                "credit_move",
+                pay.id,
+                [
+                    Leg(ledger.RECEIVABLE, debit=take, student_id=inv.student_id),
+                    Leg(ledger.RECEIVABLE, credit=take, student_id=pay.student_id),
+                ],
+                actor_id,
+            )
+    inv.status = status_of(inv)
+    await db.flush()
+
+
+def _can_cancel(pay: Payment) -> None:
+    if pay.status not in ("pending", "cleared"):
+        raise Conflict(
+            "Only a receipt still standing can be cancelled", code="fees.receipt_not_cancellable"
+        )
+    if pay.method == "online":
+        raise Conflict(
+            "An online payment reached the school's account; refund it instead",
+            code="fees.receipt_online",
+        )
+    if pay.refunded:
+        raise Conflict(
+            "Part of this receipt was refunded, so it can't be cancelled",
+            code="fees.receipt_refunded",
+        )
+
+
+async def _do_cancel(db: AsyncSession, pay: Payment, actor_id: uuid.UUID | None) -> Payment:
+    """Undo a receipt entered by mistake: what it paid is due again and its ledger entries are
+    reversed. No money goes out, so nothing is booked as a refund; the number stays used."""
+    allocs = (
+        (await db.execute(select(PaymentAllocation).where(PaymentAllocation.payment_id == pay.id)))
+        .scalars()
+        .all()
+    )
+    touched: set[uuid.UUID] = set()
+    for a in allocs:
+        inv = await db.get(Invoice, a.invoice_id, with_for_update=True)
+        assert inv is not None
+        inv.paid -= a.amount
+        inv.status = status_of(inv)
+        touched.add(inv.id)
+        await db.delete(a)
+    await ledger.reverse(
+        db,
+        pay.org_id,
+        pay.school_id,
+        date.today(),
+        f"Cancelled receipt {pay.receipt_number}",
+        "receipt_cancel",
+        pay.id,
+        ("payment", "credit_move"),
+        actor_id,
+    )
+    pay.status = "cancelled"
+    pay.unallocated = 0
+    pay.cancelled_by = actor_id
+    pay.cancelled_at = datetime.now(UTC)
+    pay.updated_by = actor_id
+    await db.flush()
+    await audit(
+        db,
+        "fees.receipt.cancelled",
+        target_type="student",
+        target_id=pay.student_id,
+        changes={
+            "receipt": pay.receipt_number,
+            "amount": pay.amount,
+            "reason": pay.cancel_reason,
+            "asked_by": str(pay.cancel_requested_by) if pay.cancel_requested_by else None,
+            "invoices_reopened": len(touched),
+        },
+    )
+    return pay
+
+
+async def cancel(
+    db: AsyncSession,
+    pay: Payment,
+    reason: str,
+    settings: FeesSettings,
+    actor_id: uuid.UUID | None,
+) -> Payment:
+    """Cancel a receipt, or, where the school's settings ask for two people, ask for it to be
+    cancelled; someone else then approves."""
+    _can_cancel(pay)
+    if pay.cancel_requested_by is not None:
+        raise Conflict(
+            "Cancelling this receipt is already asked for", code="fees.receipt_cancel_pending"
+        )
+    pay.cancel_reason = reason
+    pay.cancel_requested_by = actor_id
+    pay.cancel_requested_at = datetime.now(UTC)
+    if not settings.receipt_cancel_needs_two_people:
+        return await _do_cancel(db, pay, actor_id)
+    await db.flush()
+    await audit(
+        db,
+        "fees.receipt.cancel_requested",
+        target_type="student",
+        target_id=pay.student_id,
+        changes={"receipt": pay.receipt_number, "amount": pay.amount, "reason": reason},
+    )
+    return pay
+
+
+async def decide_cancel(
+    db: AsyncSession, pay: Payment, approve: bool, note: str | None, actor_id: uuid.UUID
+) -> Payment:
+    if pay.cancel_requested_by is None or pay.status == "cancelled":
+        raise Conflict(
+            "Nobody has asked to cancel this receipt", code="fees.receipt_cancel_not_asked"
+        )
+    maker_checker(pay.cancel_requested_by, actor_id)
+    if approve:
+        _can_cancel(pay)
+        return await _do_cancel(db, pay, actor_id)
+    asked_reason = pay.cancel_reason
+    pay.cancel_reason = pay.cancel_requested_by = pay.cancel_requested_at = None
+    await db.flush()
+    await audit(
+        db,
+        "fees.receipt.cancel_rejected",
+        target_type="student",
+        target_id=pay.student_id,
+        changes={"receipt": pay.receipt_number, "reason": asked_reason, "note": note},
+    )
+    return pay

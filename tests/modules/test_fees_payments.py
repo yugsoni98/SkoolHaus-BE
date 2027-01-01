@@ -55,7 +55,12 @@ async def test_counter_payment_for_the_whole_family(client: AsyncClient) -> None
     )
     assert r.status_code == 201, r.text
     pay = r.json()
-    assert pay["receipt_number"].endswith("/R/" + pay["received_on"][:4] + "/00001")
+    from datetime import date
+
+    from app.modules.fees.payments import financial_year
+
+    fy = financial_year(date.fromisoformat(pay["received_on"]))[1]
+    assert pay["receipt_number"].endswith("/R/" + fy + "/00001")
     assert pay["unallocated"] == 50_000
     acc_a, acc_b = await _account(client, owner, a["id"]), await _account(client, owner, b["id"])
     assert acc_a["invoices"][0]["status"] == "paid"

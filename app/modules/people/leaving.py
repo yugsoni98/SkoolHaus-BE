@@ -111,6 +111,11 @@ def date_in_words(d: date) -> str:
     return f"{_ordinal(d.day).capitalize()} {MONTHS[d.month - 1]} {_words(d.year).capitalize()}"
 
 
+LeaveHook = Callable[[AsyncSession, Student, date, uuid.UUID | None], Awaitable[int]]
+LEAVE_HOOKS: list[LeaveHook] = []
+"""Run after a student leaves; fees uses it to void invoices due after their last day."""
+
+
 async def leave(
     db: AsyncSession, student: Student, on: date, reason: str, kind: str, actor_id: uuid.UUID | None
 ) -> Student:
@@ -138,6 +143,8 @@ async def leave(
         target_id=student.id,
         changes={"on": str(on), "kind": kind, "reason": reason},
     )
+    for hook in LEAVE_HOOKS:
+        await hook(db, student, on, actor_id)
     await emit(db, "people.student.left", {"student_id": str(student.id)})
     return student
 

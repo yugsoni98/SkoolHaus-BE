@@ -12,14 +12,12 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select, text, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.db.tenant import TenantContext, tenant_scope
 from app.modules.fees import gateway, online
 from app.modules.fees.gateway import GatewayError
 from app.modules.fees.models import GatewayAccount, GatewayOrder, Payment
-from app.modules.fees.settings import FeesSettings
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -111,52 +109,18 @@ async def reconcile_school(
 
 
 async def nightly(sessions: async_sessionmaker[AsyncSession], registry: Any) -> int:
-    """Every school with a gateway account, for yesterday in India."""
-    from app.modules.platform import settings_store
+    """Every school with a gateway account, for yesterday in India, each in its own
+    transaction. Returns how many schools were checked."""
+    from app.modules.fees.jobs import run_each_school
 
-    yesterday = datetime.now(IST).date() - timedelta(days=1)
-    done = 0
-    async with sessions() as db, db.begin():
-        orgs = (await db.execute(text("SELECT org_id FROM tenant_route"))).scalars().all()
-        for org_id in orgs:
-            await db.execute(text("SELECT set_config('app.org_id', :o, true)"), {"o": str(org_id)})
-            scope = tenant_scope(TenantContext(org_id=org_id))
-            scope.__enter__()
-            schools = (
-                (await db.execute(select(GatewayAccount.school_id).distinct())).scalars().all()
-            )
-
-            async def settings_for(school_id: uuid.UUID, org: uuid.UUID = org_id) -> FeesSettings:
-                s: FeesSettings = await settings_store.read(db, registry, org, school_id, "fees")
-                return s
-
-            try:
-                for sid in schools:
-                    async with db.begin_nested():
-                        await reconcile_school(db, sid, yesterday, settings_for)
-                    done += 1
-            finally:
-                scope.__exit__(None, None, None)
-        await db.execute(text("SELECT set_config('app.org_id', '', true)"))
-    return done
+    out = await run_each_school(sessions, "reconcile", registry)
+    return int(out["schools"])
 
 
 async def late_fees_nightly(sessions: async_sessionmaker[AsyncSession]) -> int:
-    """Late fees for every school, once a day; running it twice changes nothing."""
-    from app.modules.fees.invoices import apply_late_fees
-    from app.modules.fees.models import LateFeeRule
+    """Late fees for every school, once a day, each in its own transaction; running it twice
+    changes nothing. Returns how many invoices changed."""
+    from app.modules.fees.jobs import run_each_school
 
-    today = datetime.now(IST).date()
-    changed = 0
-    async with sessions() as db, db.begin():
-        orgs = (await db.execute(text("SELECT org_id FROM tenant_route"))).scalars().all()
-        for org_id in orgs:
-            await db.execute(text("SELECT set_config('app.org_id', :o, true)"), {"o": str(org_id)})
-            with tenant_scope(TenantContext(org_id=org_id)):
-                schools = (
-                    (await db.execute(select(LateFeeRule.school_id).distinct())).scalars().all()
-                )
-                for sid in schools:
-                    changed += await apply_late_fees(db, sid, today)
-        await db.execute(text("SELECT set_config('app.org_id', '', true)"))
-    return changed
+    out = await run_each_school(sessions, "late_fees")
+    return int(out["total"])

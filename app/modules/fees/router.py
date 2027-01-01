@@ -393,6 +393,62 @@ async def student_account(
     }
 
 
+class AdHocIn(BaseModel):
+    student_id: uuid.UUID
+    year_id: uuid.UUID
+    head_id: uuid.UUID
+    amount: int = Field(gt=0, le=10**11)
+    due_on: date
+    reason: str = Field(min_length=3, max_length=300)
+    label: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class VoidIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=300)
+    move_payments: bool = False
+
+
+@router.post("/invoices/ad-hoc", status_code=201, dependencies=[require(I_G)])
+async def ad_hoc_invoice(
+    body: AdHocIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """One invoice for one pupil, raised by hand, with the reason."""
+    not_during_support(actor)
+    student = await visibility.get_visible(db, actor, I_G, body.student_id)
+    year = await db.get(AcademicYear, body.year_id)
+    head = await db.get(FeeHead, body.head_id)
+    if year is None or head is None:
+        raise NotFound(code="record.not_found")
+    s = await fees_settings(request, db, actor, student.school_id)
+    inv = await invoices.ad_hoc(
+        db,
+        year,
+        student,
+        head,
+        body.amount,
+        body.due_on,
+        body.reason,
+        body.label,
+        s,
+        actor.account_id,
+    )
+    return invoices.invoice_out(inv)
+
+
+@router.post("/invoices/{invoice_id}/void", dependencies=[require(I_G)])
+async def void_invoice(
+    invoice_id: uuid.UUID, body: VoidIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Void an invoice; with move_payments, what was paid on it becomes the pupil's credit."""
+    not_during_support(actor)
+    inv = await db.get(Invoice, invoice_id, with_for_update=True)
+    if inv is None:
+        raise NotFound(code="record.not_found")
+    await visibility.get_visible(db, actor, I_G, inv.student_id)
+    inv = await invoices.void(db, inv, body.reason, body.move_payments, actor.account_id)
+    return invoices.invoice_out(inv)
+
+
 @router.post("/late-fees/run", dependencies=[require(I_G)])
 async def run_late_fees(
     school_id: uuid.UUID, actor: CurrentActor, db: TenantDB, on: date | None = None
@@ -470,10 +526,12 @@ async def list_payments(
     start: date | None = None,
     end: date | None = None,
     method: str | None = None,
+    cancel_pending: bool = False,
     cursor: str | None = None,
     limit: int = 200,
 ) -> dict[str, object]:
-    """One page of receipts, oldest first. Follow next_cursor for the rest."""
+    """One page of receipts, oldest first. Follow next_cursor for the rest. cancel_pending
+    gives only receipts someone has asked to cancel, for a second person to decide."""
     _school(actor, I_R, school_id)
     stmt = select(Payment).where(Payment.school_id == school_id)
     if on:
@@ -486,6 +544,8 @@ async def list_payments(
         stmt = stmt.where(Payment.status == status)
     if method:
         stmt = stmt.where(Payment.method == method)
+    if cancel_pending:
+        stmt = stmt.where(Payment.cancel_requested_by.is_not(None), Payment.status != "cancelled")
     rows, nxt = await _page(db, stmt, Payment.id, cursor, limit)
     return {"items": [payments.payment_out(p) for p in rows], "next_cursor": nxt}
 
@@ -533,6 +593,43 @@ async def bounce(payment_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> di
     not_during_support(actor)
     pay = await _payment(db, actor, payment_id, P_R)
     return payments.payment_out(await payments.bounce(db, pay, actor.account_id))
+
+
+P_X = "fees.payment.cancel"
+
+
+class CancelIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=300)
+
+
+class CancelDecideIn(BaseModel):
+    approve: bool
+    note: str | None = Field(default=None, max_length=300)
+
+
+@router.post("/payments/{payment_id}/cancel", dependencies=[require(P_X)])
+async def cancel_receipt(
+    payment_id: uuid.UUID, body: CancelIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Cancel a receipt entered by mistake. Where the school asks for two people, this only
+    asks; someone else approves with /cancel/decide."""
+    not_during_support(actor)
+    pay = await _payment(db, actor, payment_id, P_X)
+    await db.refresh(pay, with_for_update=True)
+    s = await fees_settings(request, db, actor, pay.school_id)
+    return payments.payment_out(await payments.cancel(db, pay, body.reason, s, actor.account_id))
+
+
+@router.post("/payments/{payment_id}/cancel/decide", dependencies=[require(P_X)])
+async def decide_cancel_receipt(
+    payment_id: uuid.UUID, body: CancelDecideIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    pay = await _payment(db, actor, payment_id, P_X)
+    await db.refresh(pay, with_for_update=True)
+    return payments.payment_out(
+        await payments.decide_cancel(db, pay, body.approve, body.note, actor.account_id)
+    )
 
 
 # Online payments and refunds ----------------------------------------------------------

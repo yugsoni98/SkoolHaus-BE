@@ -2,7 +2,7 @@
 one invoice per student and instalment."""
 
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db.ids import uuid7
 from app.core.files.sequences import format_number, next_number
+from app.core.http.errors import Conflict, NotFound, ValidationFailed
 from app.modules.academic.models import AcademicYear, SchoolClass
 from app.modules.audit.writer import audit
 from app.modules.fees import concessions, ledger
@@ -24,7 +25,7 @@ from app.modules.fees.models import (
     LateFeeRule,
 )
 from app.modules.fees.settings import FeesSettings
-from app.modules.people.models import Enrolment
+from app.modules.people.models import Enrolment, Student
 from app.modules.platform.models import School
 
 
@@ -43,6 +44,111 @@ def status_of(inv: Invoice) -> str:
     if inv.due <= 0:
         return "paid"
     return "part_paid" if inv.paid > 0 else "open"
+
+
+async def newly_admitted(db: AsyncSession, year: AcademicYear, kids: list[Any]) -> set[uuid.UUID]:
+    """Pupils new to the school this year, who pay one-time heads like the admission fee: no
+    place here in an earlier year, not brought up from the school's own records
+    ("same_school"), and admitted no more than a year before the year starts."""
+    ids = [e.student_id for e, _ in kids]
+    if not ids:
+        return set()
+    earlier = set(
+        (
+            await db.execute(
+                select(Enrolment.student_id)
+                .join(AcademicYear, AcademicYear.id == Enrolment.year_id)
+                .where(
+                    Enrolment.student_id.in_(ids),
+                    AcademicYear.school_id == year.school_id,
+                    AcademicYear.start_date < year.start_date,
+                )
+            )
+        ).scalars()
+    )
+    since = year.start_date - timedelta(days=366)
+    return {
+        e.student_id
+        for e, admitted_on in kids
+        if e.student_id not in earlier
+        and e.previous_status != "same_school"
+        and admitted_on >= since
+    }
+
+
+async def _new_invoice(
+    db: AsyncSession,
+    year: AcademicYear,
+    school: School,
+    settings: FeesSettings,
+    student_id: uuid.UUID,
+    *,
+    label: str,
+    due_on: date,
+    rows: list[tuple[FeeHead, int, int, list[tuple[str, int]]]],
+    actor_id: uuid.UUID | None,
+    structure_id: uuid.UUID | None = None,
+    instalment_id: uuid.UUID | None = None,
+    note: str | None = None,
+) -> Invoice:
+    """One invoice with its lines (head, gross, concession, concessions taken) and its
+    ledger entry."""
+    gross = sum(r[1] for r in rows)
+    off = sum(r[2] for r in rows)
+    seq = await next_number(db, year.org_id, year.school_id, "invoice", year.start_date.year)
+    inv = Invoice(
+        id=uuid7(),
+        org_id=year.org_id,
+        school_id=year.school_id,
+        student_id=student_id,
+        year_id=year.id,
+        structure_id=structure_id,
+        instalment_id=instalment_id,
+        number=format_number(
+            settings.invoice_pattern, short=school.code, year=year.start_date.year, seq=seq
+        ),
+        label=label,
+        issued_on=date.today(),
+        due_on=due_on,
+        gross=gross,
+        concession=off,
+        late_fee=0,
+        paid=0,
+        note=note,
+        created_by=actor_id,
+    )
+    inv.status = status_of(inv)
+    db.add(inv)
+    await db.flush()
+    legs = [Leg(ledger.RECEIVABLE, debit=gross - off, student_id=student_id)]
+    for h, g, o, taken in rows:
+        db.add(
+            InvoiceLine(
+                id=uuid7(),
+                org_id=year.org_id,
+                school_id=year.school_id,
+                invoice_id=inv.id,
+                head_id=h.id,
+                head_code=h.code,
+                gross=g,
+                concession=o,
+                concession_codes=[c for c, _ in taken],
+            )
+        )
+        legs.append(Leg(ledger.income(h.code), credit=g))
+        legs.extend(Leg(ledger.concession(c), debit=amt) for c, amt in taken)
+    await ledger.post(
+        db,
+        year.org_id,
+        year.school_id,
+        date.today(),
+        f"Invoice {inv.number}",
+        "invoice",
+        inv.id,
+        legs,
+        actor_id,
+    )
+    return inv
 
 
 async def generate(
@@ -86,22 +192,22 @@ async def generate(
             ).all()
         )
         shares = [i.percent for i in insts]
-        per_line = {ln.id: split(ln.amount, shares, h.one_time) for ln, h in lines}
-        kids = (
+        per_line = {ln.id: split(ln.amount, shares, False) for ln, h in lines}
+        kids = list(
             (
                 await db.execute(
-                    select(Enrolment)
+                    select(Enrolment, Student.admission_date)
                     .join(SchoolClass, SchoolClass.id == Enrolment.class_id)
+                    .join(Student, Student.id == Enrolment.student_id)
                     .where(
                         Enrolment.year_id == year.id,
                         Enrolment.status == "active",
                         SchoolClass.grade_level.in_(st.grade_levels),
                     )
                 )
-            )
-            .scalars()
-            .all()
+            ).all()
         )
+        new_ones = await newly_admitted(db, year, kids)
         have = set(
             (
                 await db.execute(
@@ -111,87 +217,58 @@ async def generate(
                 )
             ).all()
         )
-        for e in kids:
+        for e, admitted_on in kids:
             cons = await concessions.for_student(
                 db, e.student_id, year.id, year.school_id, year.org_id, settings.rte_waiver_heads
             )
-            for idx, inst in enumerate(insts):
+            # A pupil who joins mid-year isn't billed for instalments due before they were
+            # admitted; one-time heads go on the first instalment they are billed.
+            billable = [i for i, inst in enumerate(insts) if inst.due_on >= admitted_on]
+            first = billable[0] if billable else None
+            for idx in billable:
+                inst = insts[idx]
                 if inst.due_on > up_to:
                     continue
                 if (e.student_id, inst.id) in have:
                     skipped += 1
                     continue
-                rows = []
+                parts = []
                 for ln, h in lines:
-                    gross = per_line[ln.id][idx]
-                    if gross == 0:
-                        continue
-                    net, taken = concessions.apply(gross, h.kind, cons, inst.percent)
-                    rows.append((h, gross, gross - net, taken))
+                    if h.one_time:
+                        gross = ln.amount if idx == first and e.student_id in new_ones else 0
+                    else:
+                        gross = per_line[ln.id][idx]
+                    if gross:
+                        parts.append((h, gross))
+                if not parts:  # e.g. an admission-fee instalment for a continuing pupil
+                    continue
+                results = concessions.apply_lines(
+                    [(g, h.kind) for h, g in parts], cons, inst.percent
+                )
+                rows = [
+                    (h, g, g - net, taken)
+                    for (h, g), (net, taken) in zip(parts, results, strict=True)
+                ]
                 gross = sum(r[1] for r in rows)
                 off = sum(r[2] for r in rows)
                 made += 1
                 total += gross - off
                 if dry_run:
                     continue
-                seq = await next_number(
-                    db, year.org_id, year.school_id, "invoice", year.start_date.year
-                )
-                inv = Invoice(
-                    id=uuid7(),
-                    org_id=year.org_id,
-                    school_id=year.school_id,
-                    student_id=e.student_id,
-                    year_id=year.id,
+                inv = await _new_invoice(
+                    db,
+                    year,
+                    school,
+                    settings,
+                    e.student_id,
+                    label=inst.label,
+                    due_on=inst.due_on,
+                    rows=rows,
+                    actor_id=actor_id,
                     structure_id=st.id,
                     instalment_id=inst.id,
-                    number=format_number(
-                        settings.invoice_pattern,
-                        short=school.code,
-                        year=year.start_date.year,
-                        seq=seq,
-                    ),
-                    label=inst.label,
-                    issued_on=date.today(),
-                    due_on=inst.due_on,
-                    gross=gross,
-                    concession=off,
-                    late_fee=0,
-                    paid=0,
-                    created_by=actor_id,
                 )
-                inv.status = status_of(inv)
-                db.add(inv)
-                invoiced.add(e.student_id)
-                await db.flush()
-                legs = [Leg(ledger.RECEIVABLE, debit=gross - off, student_id=e.student_id)]
-                for h, g, o, taken in rows:
-                    db.add(
-                        InvoiceLine(
-                            id=uuid7(),
-                            org_id=year.org_id,
-                            school_id=year.school_id,
-                            invoice_id=inv.id,
-                            head_id=h.id,
-                            head_code=h.code,
-                            gross=g,
-                            concession=o,
-                            concession_codes=[c for c, _ in taken],
-                        )
-                    )
-                    legs.append(Leg(ledger.income(h.code), credit=g))
-                    legs.extend(Leg(ledger.concession(c), debit=amt) for c, amt in taken)
-                await ledger.post(
-                    db,
-                    year.org_id,
-                    year.school_id,
-                    date.today(),
-                    f"Invoice {inv.number}",
-                    "invoice",
-                    inv.id,
-                    legs,
-                    actor_id,
-                )
+                invoiced.add(inv.student_id)
     if not dry_run and made:
         from app.modules.fees.payments import apply_credit
 
@@ -280,6 +357,10 @@ def invoice_out(inv: Invoice, lines: list[InvoiceLine] | None = None) -> dict[st
         "due": inv.due,
         "year_id": str(inv.year_id),
         "carried_to_year_id": str(inv.carried_to_year_id) if inv.carried_to_year_id else None,
+        "ad_hoc": inv.structure_id is None,
+        "note": inv.note,
+        "void_reason": inv.void_reason,
+        "voided_at": inv.voided_at.isoformat() if inv.voided_at else None,
     }
     if lines is not None:
         out["lines"] = [
@@ -292,3 +373,154 @@ def invoice_out(inv: Invoice, lines: list[InvoiceLine] | None = None) -> dict[st
             for ln in lines
         ]
     return out
+
+
+async def ad_hoc(
+    db: AsyncSession,
+    year: AcademicYear,
+    student: Student,
+    head: FeeHead,
+    amount: int,
+    due_on: date,
+    reason: str,
+    label: str | None,
+    settings: FeesSettings,
+    actor_id: uuid.UUID | None,
+) -> Invoice:
+    """An invoice raised by hand for one pupil: a late admission fee, a lost library book,
+    a trip. No concession is taken off; the reason is kept on the invoice."""
+    if year.school_id != student.school_id or head.school_id != student.school_id:
+        raise NotFound(code="record.not_found")
+    if not head.active:
+        raise ValidationFailed("That fee head is switched off", code="fees.head_inactive")
+    if not year.start_date <= due_on <= year.end_date + timedelta(days=366):
+        raise ValidationFailed(
+            "The due date must fall in the year or soon after it", code="fees.due_date"
+        )
+    school = await db.get(School, year.school_id)
+    assert school is not None
+    inv = await _new_invoice(
+        db,
+        year,
+        school,
+        settings,
+        student.id,
+        label=label or head.name.get("en", head.code),
+        due_on=due_on,
+        rows=[(head, amount, 0, [])],
+        actor_id=actor_id,
+        note=reason,
+    )
+    from app.modules.fees.payments import apply_credit
+
+    await apply_credit(db, student.id)
+    await audit(
+        db,
+        "fees.invoice.ad_hoc",
+        target_type="student",
+        target_id=student.id,
+        changes={
+            "invoice": inv.number,
+            "head": head.code,
+            "amount": amount,
+            "due_on": str(due_on),
+            "reason": reason,
+        },
+    )
+    return inv
+
+
+async def void(
+    db: AsyncSession,
+    inv: Invoice,
+    reason: str,
+    move_payments: bool,
+    actor_id: uuid.UUID | None,
+    audit_each: bool = True,
+) -> Invoice:
+    """Void an invoice raised in error or no longer owed. It drops out of dues, defaulters and
+    the TC check, and its ledger entries are reversed. Money already paid on it must be moved
+    to the pupil's credit first (move_payments), where it pays their other dues, or refunded."""
+    if inv.status == "cancelled":
+        raise Conflict("This invoice is already void", code="fees.invoice_void")
+    if inv.paid and not move_payments:
+        raise Conflict(
+            "Payments are recorded against this invoice. Move them to the pupil's credit, "
+            "or refund them, first.",
+            code="fees.invoice_paid",
+            details={"paid": inv.paid},
+        )
+    from app.modules.fees.payments import apply_credit, release
+
+    moved = inv.paid
+    if moved:
+        await release(db, inv, moved, actor_id)
+    await ledger.reverse(
+        db,
+        inv.org_id,
+        inv.school_id,
+        date.today(),
+        f"Void {inv.number}",
+        "invoice_void",
+        inv.id,
+        ("invoice", "late_fee", "concession"),
+        actor_id,
+    )
+    inv.status = "cancelled"
+    inv.void_reason = reason
+    inv.voided_by = actor_id
+    inv.voided_at = datetime.now(UTC)
+    inv.updated_by = actor_id
+    await db.flush()
+    if moved:
+        await apply_credit(db, inv.student_id)
+    if audit_each:
+        await audit(
+            db,
+            "fees.invoice.voided",
+            target_type="student",
+            target_id=inv.student_id,
+            changes={"invoice": inv.number, "reason": reason, "payments_moved": moved},
+        )
+    return inv
+
+
+LEFT_SCHOOL = "left school"
+
+
+async def void_after_leaving(
+    db: AsyncSession, student: Student, on: date, actor_id: uuid.UUID | None
+) -> int:
+    """When a pupil leaves, invoices due after their last day with nothing paid are voided
+    with the reason "left school". Part-paid ones stay for the office to settle."""
+    from app.core.modules.guard import module_on
+
+    if not await module_on(db, student.school_id, "fees"):
+        return 0
+    rows = (
+        (
+            await db.execute(
+                select(Invoice)
+                .where(
+                    Invoice.student_id == student.id,
+                    Invoice.status == "open",
+                    Invoice.paid == 0,
+                    Invoice.due_on > on,
+                )
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for inv in rows:
+        await void(db, inv, LEFT_SCHOOL, False, actor_id, audit_each=False)
+    if rows:
+        await audit(
+            db,
+            "fees.invoices.voided_on_leaving",
+            target_type="student",
+            target_id=student.id,
+            changes={"invoices": [r.number for r in rows], "left_on": str(on)},
+        )
+    return len(rows)

@@ -149,6 +149,10 @@ class Invoice(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     carried_to_year_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("academic_year.id"), default=None
     )
+    note: Mapped[str | None] = mapped_column(String(300), default=None)  # why it was raised
+    void_reason: Mapped[str | None] = mapped_column(String(300), default=None)
+    voided_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    voided_at: Mapped[datetime | None] = mapped_column(default=None)
 
     @property
     def due(self) -> int:
@@ -179,11 +183,19 @@ class Payment(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     amount: Mapped[int] = mapped_column(Paise)
     received_on: Mapped[date]
     reference: Mapped[str | None] = mapped_column(String(80), default=None)
-    status: Mapped[str] = mapped_column(String(12))  # pending, cleared, bounced, refunded
+    # pending, cleared, bounced, refunded, cancelled
+    status: Mapped[str] = mapped_column(String(12))
     unallocated: Mapped[int] = mapped_column(Paise, default=0)
     refunded: Mapped[int] = mapped_column(Paise, default=0)
     gateway_order_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     provider_payment_id: Mapped[str | None] = mapped_column(String(60), default=None, unique=True)
+    # A receipt entered by mistake is cancelled, not refunded; with two people, one asks
+    # and another approves.
+    cancel_reason: Mapped[str | None] = mapped_column(String(300), default=None)
+    cancel_requested_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(default=None)
+    cancelled_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    cancelled_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class PaymentAllocation(IdMixin, TimestampMixin, SchoolScoped, Base):

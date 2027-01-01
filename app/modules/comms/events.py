@@ -6,10 +6,10 @@ import uuid
 from datetime import date, timedelta
 from typing import Any
 
-from sqlalchemy import select, text, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.db.tenant import TenantContext, maybe_tenant, tenant_scope
+from app.core.db.tenant import maybe_tenant
 from app.core.events.handlers import on
 from app.core.modules.guard import module_on
 from app.core.pdf import rupees
@@ -181,19 +181,9 @@ async def fee_reminders(db: AsyncSession, school_id: uuid.UUID, today: date, reg
 
 
 async def fee_reminders_all(sessions: async_sessionmaker[AsyncSession], registry: Any) -> int:
-    from zoneinfo import ZoneInfo
+    """Every school with invoices, each in its own transaction, so one school's error
+    doesn't stop the others' reminders."""
+    from app.modules.fees.jobs import run_each_school
 
-    from app.modules.fees.models import Invoice
-
-    today = __import__("datetime").datetime.now(ZoneInfo("Asia/Kolkata")).date()
-    total = 0
-    async with sessions() as db, db.begin():
-        orgs = (await db.execute(text("SELECT org_id FROM tenant_route"))).scalars().all()
-        for org_id in orgs:
-            await db.execute(text("SELECT set_config('app.org_id', :o, true)"), {"o": str(org_id)})
-            with tenant_scope(TenantContext(org_id=org_id)):
-                schools = (await db.execute(select(Invoice.school_id).distinct())).scalars()
-                for sid in list(schools):
-                    total += await fee_reminders(db, sid, today, registry)
-        await db.execute(text("SELECT set_config('app.org_id', '', true)"))
-    return total
+    out = await run_each_school(sessions, "fee_reminders", registry)
+    return int(out["total"])

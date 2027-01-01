@@ -34,6 +34,7 @@ async def next_number(
     return value
 
 
-def format_number(pattern: str, *, short: str, year: int, seq: int) -> str:
-    """`{short}/{year}/{seq:04d}` style patterns; only these three names are allowed."""
+def format_number(pattern: str, *, short: str, year: int | str, seq: int) -> str:
+    """`{short}/{year}/{seq:04d}` style patterns; only these three names are allowed. The year
+    may be printed as a financial year, like 2026-27."""
     return pattern.format(short=short, year=year, seq=seq)

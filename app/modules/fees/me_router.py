@@ -61,13 +61,15 @@ async def my_fees(actor: CurrentActor, db: TenantDB) -> dict[str, object]:
     for s, p in await _viewable(db, actor):
         invs = (
             await db.execute(
-                select(Invoice).where(Invoice.student_id == s.id).order_by(Invoice.due_on)
+                select(Invoice)
+                .where(Invoice.student_id == s.id, Invoice.status != "cancelled")
+                .order_by(Invoice.due_on)
             )
         ).scalars()
         pays = (
             await db.execute(
                 select(Payment)
-                .where(Payment.student_id == s.id, Payment.status != "bounced")
+                .where(Payment.student_id == s.id, Payment.status.not_in(("bounced", "cancelled")))
                 .order_by(Payment.received_on.desc())
                 .limit(20)
             )
@@ -91,7 +93,7 @@ async def my_receipt(payment_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -
     """The receipt of a payment made for one of the guardian's own children."""
     pay = await db.get(Payment, payment_id)
     mine = {s.id for s, _ in await _viewable(db, actor)}
-    if pay is None or pay.student_id not in mine or pay.status == "bounced":
+    if pay is None or pay.student_id not in mine or pay.status in ("bounced", "cancelled"):
         raise NotFound(code="record.not_found")
     await audit_download(
         db,

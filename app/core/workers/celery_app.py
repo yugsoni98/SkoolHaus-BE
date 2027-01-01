@@ -135,21 +135,53 @@ def people_end_leavers() -> int:
     return run_async(end_leavers)
 
 
+def _fan_out(job: str) -> int:
+    """Queue one task per school for a nightly fee job, so each school has its own
+    transaction and time limit and one school's failure is retried alone."""
+    from app.modules.fees.jobs import india_today, schools_for
+
+    today = india_today().isoformat()
+    pairs = run_async(lambda sessions: schools_for(sessions, job))
+    for org_id, school_id in pairs:
+        fees_school_job.apply_async(args=[job, str(org_id), str(school_id), today], queue="finance")
+    return len(pairs)
+
+
+@celery_app.task(  # type: ignore[untyped-decorator]
+    name="fees.school_job", bind=True, max_retries=2
+)
+def fees_school_job(self: Any, job: str, org_id: str, school_id: str, today: str) -> int:
+    from datetime import date
+
+    from app.core.modules.registry import ModuleRegistry, discover
+    from app.modules.fees.jobs import run_for_school
+
+    registry = ModuleRegistry(discover(settings.enabled_modules))
+    try:
+        return run_async(
+            lambda sessions: run_for_school(
+                sessions,
+                job,
+                uuid.UUID(org_id),
+                uuid.UUID(school_id),
+                registry,
+                date.fromisoformat(today),
+            )
+        )
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=600) from exc
+
+
 @celery_app.task(name="fees.late_fees")  # type: ignore[untyped-decorator]
 def fees_late_fees() -> int:
-    from app.modules.fees.reconcile import late_fees_nightly
-
-    return run_async(late_fees_nightly)
+    """Late fees for every school with a late-fee rule, one task per school."""
+    return _fan_out("late_fees")
 
 
 @celery_app.task(name="fees.reconcile")  # type: ignore[untyped-decorator]
 def fees_reconcile() -> int:
-    """Yesterday's gateway payments against our receipts, for every school with a gateway."""
-    from app.core.modules.registry import ModuleRegistry, discover
-    from app.modules.fees.reconcile import nightly
-
-    registry = ModuleRegistry(discover(settings.enabled_modules))
-    return run_async(lambda sessions: nightly(sessions, registry))
+    """Yesterday's gateway payments against our receipts, one task per school with a gateway."""
+    return _fan_out("reconcile")
 
 
 @celery_app.task(name="comms.jobs")  # type: ignore[untyped-decorator]
@@ -163,8 +195,5 @@ def comms_jobs() -> int:
 
 @celery_app.task(name="comms.fee_reminders")  # type: ignore[untyped-decorator]
 def comms_fee_reminders() -> int:
-    from app.core.modules.registry import ModuleRegistry, discover
-    from app.modules.comms.events import fee_reminders_all
-
-    registry = ModuleRegistry(discover(settings.enabled_modules))
-    return run_async(lambda sessions: fee_reminders_all(sessions, registry))
+    """Fee reminders, one task per school with invoices."""
+    return _fan_out("fee_reminders")
