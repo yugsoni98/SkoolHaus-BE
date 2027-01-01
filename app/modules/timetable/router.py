@@ -5,18 +5,18 @@ import uuid
 from datetime import date
 from typing import Any, Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound
+from app.core.jobs import service as jobs
 from app.modules.academic.models import AcademicYear, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
-from app.modules.audit.writer import audit
 from app.modules.platform import settings_store
-from app.modules.timetable import generate as gen
+from app.modules.timetable import jobs as tt_jobs
 from app.modules.timetable import service
 from app.modules.timetable.models import BellSchedule, Room, Substitution, Timetable, TimetableSlot
 from app.modules.timetable.settings import TimetableSettings
@@ -338,9 +338,15 @@ async def delete_slot(tt_id: uuid.UUID, body: SlotOut, actor: CurrentActor, db: 
 
 @router.post("/timetables/{tt_id}/generate", dependencies=[require(MANAGE)])
 async def run_generate(
-    tt_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
+    tt_id: uuid.UUID,
+    request: Request,
+    response: Response,
+    actor: CurrentActor,
+    db: TenantDB,
+    background: bool = False,
 ) -> dict[str, Any]:
-    """Fills the draft from class subjects and teachers. Locked slots stay."""
+    """Fills the draft from class subjects and teachers. Locked slots stay. With
+    background=true the solver is queued (202) and followed at GET /jobs/{id}."""
     from app.core.http.errors import Conflict
 
     not_during_support(actor)
@@ -348,15 +354,18 @@ async def run_generate(
     if tt.status != "draft":
         raise Conflict("Only a draft can be generated", code="timetable.not_draft")
     s = await tt_settings(request, db, actor, tt.school_id)
-    out = await gen.generate(db, tt, s, actor.account_id)
-    await audit(
-        db,
-        "timetable.generated",
-        target_type="timetable",
-        target_id=tt.id,
-        changes={k: out[k] for k in ("lessons", "placed", "unplaced")},
-    )
-    return out
+    if background:
+        job = await jobs.enqueue(
+            db,
+            tt_jobs.GENERATE,
+            {"timetable_id": str(tt.id), "settings": s.model_dump(mode="json")},
+            org_id=actor.org_id,
+            account_id=actor.account_id,
+            school_id=tt.school_id,
+        )
+        response.status_code = 202
+        return jobs.accepted(job)
+    return await tt_jobs.generate_and_audit(db, tt, s, actor.account_id)
 
 
 @router.post("/timetables/{tt_id}/publish", dependencies=[require(PUBLISH)])

@@ -7,7 +7,11 @@ manifest = ModuleManifest(
     kind="core",
     depends_on=("identity",),
     router="app.modules.access.router:router",
-    extra_routers=(("app.modules.access.me_router:router", "/me"),),
+    extra_routers=(
+        ("app.modules.access.me_router:router", "/me"),
+        ("app.modules.access.jobs_router:router", "/jobs"),
+    ),
+    event_handlers="app.core.jobs.service",
     permissions=(
         PermissionDef("access.role.read", "See roles and what they allow"),
         PermissionDef("access.role.manage", "Create, change and delete roles"),

@@ -12,6 +12,7 @@ from sqlalchemy import Select, func, select
 from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound, ValidationFailed
 from app.core.http.pagination import page_from_rows, paginate
+from app.core.jobs import service as jobs
 from app.modules.academic.models import AcademicYear
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.fees import (
@@ -27,6 +28,7 @@ from app.modules.fees import (
     structures,
     yearend,
 )
+from app.modules.fees import jobs as fee_jobs
 from app.modules.fees.models import (
     Concession,
     FeeHead,
@@ -261,18 +263,36 @@ async def generate(
     request: Request,
     actor: CurrentActor,
     db: TenantDB,
+    response: Response,
     up_to: date | None = None,
     dry_run: bool = True,
+    background: bool = False,
 ) -> dict[str, Any]:
+    """With background=true the run is queued (202) and followed at GET /jobs/{id}."""
     not_during_support(actor)
     year = await db.get(AcademicYear, year_id)
     if year is None:
         raise NotFound(code="record.not_found")
     _school(actor, I_G, year.school_id)
     s = await fees_settings(request, db, actor, year.school_id)
-    return await invoices.generate(
-        db, year, up_to or date.today() + timedelta(days=30), dry_run, s, actor.account_id
-    )
+    until = up_to or date.today() + timedelta(days=30)
+    if background:
+        job = await jobs.enqueue(
+            db,
+            fee_jobs.GENERATE,
+            {
+                "year_id": str(year.id),
+                "up_to": until.isoformat(),
+                "dry_run": dry_run,
+                "settings": s.model_dump(mode="json"),
+            },
+            org_id=actor.org_id,
+            account_id=actor.account_id,
+            school_id=year.school_id,
+        )
+        response.status_code = 202
+        return jobs.accepted(job)
+    return await invoices.generate(db, year, until, dry_run, s, actor.account_id)
 
 
 @router.get("/invoices", dependencies=[require(I_R)])

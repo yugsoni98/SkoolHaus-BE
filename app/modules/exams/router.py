@@ -13,11 +13,13 @@ from app.core import sheets
 from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
 from app.core.http.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from app.core.jobs import service as jobs
 from app.modules.academic.models import AcademicYear, SchoolClass, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.attendance.sheet import today
 from app.modules.audit.writer import audit
 from app.modules.exams import engine, service
+from app.modules.exams import jobs as exam_jobs
 from app.modules.exams.models import (
     AssessmentComponent,
     AssessmentPlan,
@@ -535,8 +537,14 @@ class ComputeIn(BaseModel):
 
 @router.post("/plans/{plan_id}/compute", dependencies=[require(APPROVE)])
 async def compute(
-    plan_id: uuid.UUID, body: ComputeIn, actor: CurrentActor, db: TenantDB
+    plan_id: uuid.UUID,
+    body: ComputeIn,
+    response: Response,
+    actor: CurrentActor,
+    db: TenantDB,
+    background: bool = False,
 ) -> dict[str, Any]:
+    """With background=true the work is queued (202) and followed at GET /jobs/{id}."""
     not_during_support(actor)
     plan = await _plan(db, actor, plan_id, APPROVE, whole_school=False)
     stmt = select(Section).where(Section.class_id == plan.class_id)
@@ -549,6 +557,21 @@ async def compute(
     ]
     if not sections:
         raise NotFound(code="record.not_found")
+    if background:
+        job = await jobs.enqueue(
+            db,
+            exam_jobs.COMPUTE,
+            {
+                "plan_id": str(plan.id),
+                "section_ids": [str(x.id) for x in sections],
+                "on": today().isoformat(),
+            },
+            org_id=actor.org_id,
+            account_id=actor.account_id,
+            school_id=plan.school_id,
+        )
+        response.status_code = 202
+        return jobs.accepted(job)
     return {"counts": await service.compute(db, plan, sections, today())}
 
 
