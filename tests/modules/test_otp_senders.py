@@ -21,6 +21,9 @@ DEPLOYED = {
     "secret_key": "q" * 64,
     "jwt_private_key_pem": "pem",
     "platform_ops_ip_allowlist": ["203.0.113.0/24"],
+    "identity_encryption_key": "i" * 44,
+    "totp_encryption_key": "t" * 44,
+    "audit_hash_key": "a" * 40,
 }
 
 

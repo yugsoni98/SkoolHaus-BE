@@ -2,7 +2,7 @@
 reason for an invoice raised by hand
 
 Revision ID: 0036
-Revises: 0033
+Revises: 0035
 Create Date: 2027-01-01
 """
 
@@ -14,7 +14,7 @@ from alembic import op
 from migrations.columns import TS, U
 
 revision: str = "0036"
-down_revision: str | None = "0033"
+down_revision: str | None = "0035"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

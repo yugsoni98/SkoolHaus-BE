@@ -186,11 +186,11 @@ class Settings(BaseSettings):
                 raise ValueError("SECRET_KEY must be a real secret of at least 32 characters")
             if not self.jwt_private_key_pem:
                 raise ValueError("JWT_PRIVATE_KEY_PEM must be set outside local and test")
-            if len(self.audit_hash_key) < 32:
-                raise ValueError("AUDIT_HASH_KEY must be a secret of at least 32 characters")
             if not self.log_json:
                 self.log_json = True
         self._check_otp()
+        if self.is_deployed and len(self.audit_hash_key) < 32:
+            raise ValueError("AUDIT_HASH_KEY must be a secret of at least 32 characters")
         if self.files_backend == "s3" and not self.files_s3_bucket:
             raise ValueError("FILES_S3_BUCKET must be set when FILES_BACKEND=s3")
         if self.app_env == "production" and not self.platform_ops_ip_allowlist:

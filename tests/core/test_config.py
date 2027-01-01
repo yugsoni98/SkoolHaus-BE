@@ -24,7 +24,11 @@ def test_wildcard_cors_with_credentials_refused() -> None:
         Settings(cors_origins=["*"], cors_allow_credentials=True)
 
 
-KEYS = {"identity_encryption_key": "i" * 44, "totp_encryption_key": "t" * 44}
+KEYS = {
+    "identity_encryption_key": "i" * 44,
+    "totp_encryption_key": "t" * 44,
+    "audit_hash_key": "a" * 40,
+}
 
 
 def test_json_logs_forced_when_deployed() -> None:
@@ -36,7 +40,6 @@ def test_json_logs_forced_when_deployed() -> None:
         otp_sender="disabled",
         platform_ops_ip_allowlist=["203.0.113.0/24"],
         **KEYS,
-        audit_hash_key="a" * 40,
     )
     assert s.log_json is True
 
@@ -60,7 +63,7 @@ def test_separate_encryption_keys_required_when_deployed(
             secret_key="q" * 64,
             jwt_private_key_pem="pem",
             otp_sender="disabled",
-            **keys,
+            **{"audit_hash_key": "a" * 40, **keys},
         )
 
 
@@ -72,6 +75,7 @@ def test_older_keys_may_follow_the_newest() -> None:
         otp_sender="disabled",
         identity_encryption_key="n" * 44 + ", " + "q" * 64,
         totp_encryption_key="t" * 44,
+        audit_hash_key="a" * 40,
     )
     assert s.identity_encryption_key.startswith("n")
 

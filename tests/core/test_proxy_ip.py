@@ -101,5 +101,8 @@ def test_trusting_everyone_is_refused_when_deployed() -> None:
             jwt_private_key_pem="pem",
             otp_sender="disabled",
             platform_ops_ip_allowlist=["203.0.113.0/24"],
+            identity_encryption_key="i" * 44,
+            totp_encryption_key="t" * 44,
+            audit_hash_key="a" * 40,
             forwarded_allow_ips="*",
         )

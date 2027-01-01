@@ -15,6 +15,7 @@ from app.core.http.errors import NotFound
 from app.core.jobs import service as jobs
 from app.modules.academic.models import AcademicYear, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
+from app.modules.audit.writer import audit
 from app.modules.platform import settings_store
 from app.modules.timetable import jobs as tt_jobs
 from app.modules.timetable import service

@@ -1,7 +1,7 @@
 """background jobs a person can follow; failed jobs the SkoolHaus team can retry or dismiss
 
 Revision ID: 0039
-Revises: 0033
+Revises: 0038
 Create Date: 2027-01-01
 """
 
@@ -14,7 +14,7 @@ from migrations.columns import TS, J, U
 from migrations.rls import disable_tenant_rls, enable_tenant_rls
 
 revision: str = "0039"
-down_revision: str | None = "0033"
+down_revision: str | None = "0038"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

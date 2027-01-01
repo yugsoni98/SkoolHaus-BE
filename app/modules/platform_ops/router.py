@@ -308,15 +308,24 @@ async def security_log(
             "platform.security_log.viewed",
             details={"kind": kind, "rows": len(out["items"])},
             in_org_log=False,
+        )
         return out
+
+
 # Failed background jobs ------------------------------------------------------------------
 
 
 @router.get("/failed-jobs")
 async def failed_jobs_list(
     claims: Operator, state: Literal["open", "retried", "dismissed", "all"] = "open"
+) -> dict[str, Any]:
+    async with unit_of_work() as db:
+        op = await _operator(db, claims)
         out = await failed_jobs.list_failed(db, state)
+        await console.record(
             db, op, "platform.failed_jobs.viewed", details={"state": state}, in_org_log=False
+        )
+        return out
 
 
 class FailedJobRetryIn(BaseModel):
@@ -330,10 +339,16 @@ class FailedJobDismissIn(BaseModel):
 @router.post("/failed-jobs/{dl_id}/retry")
 async def failed_job_retry(
     dl_id: uuid.UUID, body: FailedJobRetryIn, claims: Operator
+) -> dict[str, Any]:
+    async with unit_of_work() as db:
+        op = await _operator(db, claims)
         return await failed_jobs.retry(db, op, dl_id, (body.note or "").strip() or None)
 
 
 @router.post("/failed-jobs/{dl_id}/dismiss")
 async def failed_job_dismiss(
     dl_id: uuid.UUID, body: FailedJobDismissIn, claims: Operator
+) -> dict[str, Any]:
+    async with unit_of_work() as db:
+        op = await _operator(db, claims)
         return await failed_jobs.dismiss(db, op, dl_id, body.note.strip())

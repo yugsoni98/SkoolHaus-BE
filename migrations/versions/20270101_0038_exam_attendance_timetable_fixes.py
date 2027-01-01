@@ -2,7 +2,7 @@
 approval of supplementary marks, voided registers and draft copies of a live timetable
 
 Revision ID: 0038
-Revises: 0033
+Revises: 0037
 Create Date: 2027-01-01
 """
 
@@ -14,7 +14,7 @@ from alembic import op
 from migrations.columns import TS, J, U
 
 revision: str = "0038"
-down_revision: str | None = "0033"
+down_revision: str | None = "0037"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
