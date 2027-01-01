@@ -5,6 +5,7 @@ from datetime import date
 from typing import Any
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +13,7 @@ from app.core.clock import school_today
 from app.core.crypto import clean_aadhaar, decrypt_field, encrypt_field, mask_aadhaar
 from app.core.db.ids import uuid7
 from app.core.events.outbox import emit
+from app.core.files.models import IdSequence
 from app.core.files.sequences import format_number, next_number
 from app.core.http.errors import Conflict, NotFound, ValidationFailed
 from app.modules.academic.models import (
@@ -78,12 +80,57 @@ async def _school(db: AsyncSession, school_id: uuid.UUID) -> School:
     return school
 
 
+async def _start_single_series(db: AsyncSession, school: School) -> None:
+    """A school that counted per year before carries on after its highest number."""
+    highest = (
+        await db.execute(
+            select(func.max(IdSequence.next_value)).where(
+                IdSequence.school_id == school.id,
+                IdSequence.kind == "admission",
+                IdSequence.year != 0,
+            )
+        )
+    ).scalar_one()
+    await db.execute(
+        insert(IdSequence)
+        .values(
+            id=uuid7(),
+            org_id=school.org_id,
+            school_id=school.id,
+            kind="admission",
+            year=0,
+            next_value=highest or 1,
+        )
+        .on_conflict_do_nothing(index_elements=["school_id", "kind", "year"])
+    )
+
+
 async def admission_number(
     db: AsyncSession, school: School, settings: PeopleSettings, on: date
 ) -> str:
-    seq = await next_number(db, school.org_id, school.id, "admission", on.year)
-    return format_number(
-        settings.admission_number_pattern, short=school.code, year=on.year, seq=seq
+    """The next free admission number. A pattern with {year} counts within the admission
+    year; one without counts in a single series for the school, so numbers never repeat
+    across years. A number already on record (typed by hand or brought in from a file) is
+    skipped. The series row stays locked until the transaction ends, so two admissions at
+    once can't take the same number."""
+    pattern = settings.admission_number_pattern
+    series = on.year if "{year" in pattern else 0
+    if series == 0:
+        await _start_single_series(db, school)
+    for _ in range(10_000):
+        seq = await next_number(db, school.org_id, school.id, "admission", series)
+        number = format_number(pattern, short=school.code, year=on.year, seq=seq)
+        taken = (
+            await db.execute(
+                select(Student.id).where(
+                    Student.school_id == school.id, Student.admission_number == number
+                )
+            )
+        ).first()
+        if taken is None:
+            return number
+    raise Conflict(
+        "No free admission number was found; type one in", code="people.admission_number_taken"
     )
 
 
@@ -133,28 +180,34 @@ async def _check_section_extras(
             raise ValidationFailed("That stream isn't in this school", code="people.stream")
 
 
-async def enrol(
-    db: AsyncSession,
-    student: Student,
-    body: EnrolmentIn,
-    actor_id: uuid.UUID | None,
-    new_to_school: bool,
-) -> Enrolment:
-    section = await db.get(Section, body.section_id)
-    if section is None or section.school_id != student.school_id:
-        raise ValidationFailed("That section isn't in this school", code="people.section")
-    year = await db.get(AcademicYear, section.year_id)
-    cls = await db.get(SchoolClass, section.class_id)
-    assert year is not None
-    assert cls is not None
-    require_open(year)
-    joined = body.joined_on or max(school_today(), year.start_date)
-    if not year.start_date <= joined <= year.end_date:
-        raise ValidationFailed(
-            "The joining date must fall inside the year", code="people.enrolment_dates"
+def closed_problem(section: Section, cls: SchoolClass) -> str | None:
+    """Why a closed class or section takes no new pupils, or None when it is open."""
+    if cls.status != "open":
+        return f"{(cls.name or {}).get('en') or 'This class'} is closed to new pupils"
+    if section.status != "open":
+        return f"Section {section.name} is closed to new pupils"
+    return None
+
+
+async def take_seat(db: AsyncSession, section_id: uuid.UUID) -> tuple[Section, int]:
+    """Lock the section while a pupil is placed in it, so two admissions at the same moment
+    can't both take its last seat. Refuses a closed or full section; returns the section and
+    how many pupils it had before this one."""
+    section = (
+        await db.execute(
+            select(Section)
+            .where(Section.id == section_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
-    board_rules(cls.board or year.board, cls.grade_level, year, joined, new_to_school, body)
-    await _check_section_extras(db, section, body.house_id, body.stream_id or section.stream_id)
+    ).scalar_one_or_none()
+    if section is None:
+        raise ValidationFailed("That section isn't in this school", code="people.section")
+    cls = await db.get(SchoolClass, section.class_id)
+    assert cls is not None
+    closed = closed_problem(section, cls)
+    if closed:
+        raise Conflict(closed, code="people.section_closed")
     count = (
         await db.execute(
             select(func.count())
@@ -167,6 +220,32 @@ async def enrol(
             f"Section {section.name} is full ({section.hard_limit} students)",
             code="people.section_full",
         )
+    return section, count
+
+
+async def enrol(
+    db: AsyncSession,
+    student: Student,
+    body: EnrolmentIn,
+    actor_id: uuid.UUID | None,
+    new_to_school: bool,
+) -> Enrolment:
+    found = await db.get(Section, body.section_id)
+    if found is None or found.school_id != student.school_id:
+        raise ValidationFailed("That section isn't in this school", code="people.section")
+    year = await db.get(AcademicYear, found.year_id)
+    cls = await db.get(SchoolClass, found.class_id)
+    assert year is not None
+    assert cls is not None
+    require_open(year)
+    joined = body.joined_on or max(school_today(), year.start_date)
+    if not year.start_date <= joined <= year.end_date:
+        raise ValidationFailed(
+            "The joining date must fall inside the year", code="people.enrolment_dates"
+        )
+    board_rules(cls.board or year.board, cls.grade_level, year, joined, new_to_school, body)
+    await _check_section_extras(db, found, body.house_id, body.stream_id or found.stream_id)
+    section, count = await take_seat(db, found.id)
     row = Enrolment(
         id=uuid7(),
         org_id=student.org_id,
@@ -446,18 +525,10 @@ async def change_enrolment(
     require_open(year)
     changes: dict[str, Any] = {}
     if body.section_id and body.section_id != row.section_id:
-        target = await db.get(Section, body.section_id)
-        if target is None or target.year_id != row.year_id:
+        found = await db.get(Section, body.section_id)
+        if found is None or found.year_id != row.year_id:
             raise ValidationFailed("Move to a section in the same year", code="people.section")
-        count = (
-            await db.execute(
-                select(func.count())
-                .select_from(Enrolment)
-                .where(Enrolment.section_id == target.id, Enrolment.status == "active")
-            )
-        ).scalar_one()
-        if count >= target.hard_limit:
-            raise Conflict(f"Section {target.name} is full", code="people.section_full")
+        target, _ = await take_seat(db, found.id)
         on = body.move_on or school_today()
         moves = [h for h in row.section_history if "to" in h and "on" in h]
         last = date.fromisoformat(str(moves[-1]["on"])) if moves else row.joined_on

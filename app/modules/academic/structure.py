@@ -4,7 +4,7 @@ import json
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -267,10 +267,34 @@ async def remove(
         raise Conflict(
             "In the active year, close it instead of deleting it", code="academic.close_instead"
         )
-    await db.delete(row)
-    await db.flush()
+    # Pupils placed in it (from a promotion, an admission or an import) must be moved
+    # first; anything else still pointing at it (timetable, registers, marks) keeps it too.
+    column = "class_id" if isinstance(row, SchoolClass) else "section_id"
+    pupils = (
+        await db.execute(
+            text(f"SELECT count(*) FROM enrolment WHERE {column} = :id"),  # noqa: S608
+            {"id": row.id},
+        )
+    ).scalar_one()
+    if pupils:
+        raise Conflict(
+            f"{pupils} pupil{'s have' if pupils != 1 else ' has'} a place here. Move them to "
+            "another section first, or close it instead.",
+            code="academic.in_use",
+            details={"enrolments": pupils},
+        )
+    row_id = row.id
+    try:
+        async with db.begin_nested():
+            await db.delete(row)
+            await db.flush()
+    except IntegrityError as exc:
+        raise Conflict(
+            "It is still used by a timetable, register, marks or fees; close it instead",
+            code="academic.in_use",
+        ) from exc
     await bump(year.id)
-    await audit(db, action, target_type=target_type, target_id=row.id)
+    await audit(db, action, target_type=target_type, target_id=row_id)
 
 
 def _class_out(c: SchoolClass) -> dict[str, Any]:

@@ -337,11 +337,14 @@ async def create_application(
 
 
 async def _seat_free(db: AsyncSession, app: Application) -> bool:
+    """Whether a seat is free for this application. The class's seat plan stays locked until
+    the transaction ends, so two offers made at the same moment can't share the last seat."""
     plan = (
         await db.execute(
-            select(SeatPlan).where(
-                SeatPlan.cycle_id == app.cycle_id, SeatPlan.grade_level == app.grade_level
-            )
+            select(SeatPlan)
+            .where(SeatPlan.cycle_id == app.cycle_id, SeatPlan.grade_level == app.grade_level)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).scalar_one()
     cap = plan.rte_seats if app.pool == "rte" else plan.total_seats - plan.rte_seats
