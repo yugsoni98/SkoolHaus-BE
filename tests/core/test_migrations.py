@@ -28,9 +28,9 @@ def test_backfills_lift_forced_row_level_security() -> None:
     missing = []
     for f in sorted(versions.glob("2027*.py")):
         body = f.read_text()
-        if re.search(r"^\s*(UPDATE|DELETE FROM|INSERT INTO)\s", body, re.M | re.I) or re.search(
-            r"[\"'](UPDATE|DELETE FROM|INSERT INTO)\s", body
-        ):
-            if "NO FORCE ROW LEVEL SECURITY" not in body:
-                missing.append(f.name)
+        changes_rows = re.search(
+            r"^\s*(UPDATE|DELETE FROM|INSERT INTO)\s", body, re.M | re.I
+        ) or re.search(r"[\"'](UPDATE|DELETE FROM|INSERT INTO)\s", body)
+        if changes_rows and "NO FORCE ROW LEVEL SECURITY" not in body:
+            missing.append(f.name)
     assert missing == [], f"backfills without lifting FORCE RLS: {missing}"
