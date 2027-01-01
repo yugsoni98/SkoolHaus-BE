@@ -223,3 +223,58 @@ async def test_udise_file_in_the_background(client: AsyncClient) -> None:
         params={"year_id": year["id"], "background": "true"},
     )
     assert r.status_code == 403
+
+
+async def test_a_failed_job_still_removes_its_upload(client: AsyncClient, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import uuid
+
+    from app.core.db.session import unit_of_work
+    from app.core.db.tenant import TenantContext, apply_tenant, tenant_scope
+    from app.core.jobs import files as job_files
+    from app.core.jobs import service as jobs
+
+    setup, owner, _year, _ = await school_year(client)
+    async with unit_of_work() as db:
+        await apply_tenant(db, setup.org_id)
+        with tenant_scope(TenantContext(org_id=setup.org_id, user_id=setup.owner_id)):
+            upload = await job_files.keep_upload(
+                db, setup.org_id, setup.jaipur, b"a,b\n1,2\n", "x", setup.owner_id
+            )
+            job = await jobs.enqueue(
+                db,
+                "people.students.import",
+                {"year_id": str(uuid.uuid4()), "check_only": True, "settings": {}, **upload},
+                org_id=setup.org_id,
+                account_id=setup.owner_id,
+                school_id=setup.jaipur,
+            )
+    stored = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert len(stored) == 1
+    done = await finish(client, setup.org_id, owner, str(job.id))
+    assert done["status"] == "failed"
+    assert done["error"]["code"] == "record.not_found"
+    assert await files_left(setup.org_id) == 0
+    # The stored bytes go too, once the job's end has committed.
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+
+async def test_a_job_link_opens_the_file_for_its_starter_only(client: AsyncClient) -> None:
+    from app.core.files import storage
+
+    setup, owner, year, _secs, _sec, _kids, _th = await att_school(client, pupils=1)
+    job = await started(
+        await client.get(
+            f"{P}/exports/apaar",
+            headers=owner,
+            params={"year_id": year["id"], "background": "true"},
+        ),
+        "people.apaar.export",
+    )
+    done = await finish(client, setup.org_id, owner, job["id"])
+    token = done["file_url"].split("t=", 1)[1]
+    # The ticket names the starter's own account, and can't be changed to another file.
+    _org, file_id, account = storage.check_token(token)
+    assert account == setup.owner_id
+    forged = token.replace(str(file_id), str(setup.jaipur))
+    assert (await client.get(f"/api/v1/files/download?t={forged}")).status_code == 404
+    await cannot_follow(client, setup, job["id"])
