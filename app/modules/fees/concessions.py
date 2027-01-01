@@ -2,6 +2,7 @@
 other than the person who asked. Students on an RTE seat get the RTE waiver without asking."""
 
 import uuid
+from fractions import Fraction
 from typing import Any
 
 from sqlalchemy import select
@@ -14,6 +15,7 @@ from app.core.http.errors import Conflict, Forbidden, NotFound
 from app.modules.audit.writer import audit
 from app.modules.fees.models import Concession, StudentConcession
 from app.modules.fees.schemas import ConcessionIn, StudentConcessionIn
+from app.modules.fees.settings import FeesSettings
 from app.modules.people.models import Enrolment, Student
 
 RTE_CODE = "RTE"
@@ -71,7 +73,10 @@ async def rte(
 
 
 async def request(
-    db: AsyncSession, body: StudentConcessionIn, actor_id: uuid.UUID | None
+    db: AsyncSession,
+    body: StudentConcessionIn,
+    actor_id: uuid.UUID | None,
+    settings: FeesSettings | None = None,
 ) -> StudentConcession:
     student = await db.get(Student, body.student_id)
     c = await db.get(Concession, body.concession_id)
@@ -103,7 +108,7 @@ async def request(
         changes={"concession": c.code, "reason": body.reason, "status": row.status},
     )
     if row.status == "approved":
-        await apply_to_open(db, row, actor_id)
+        await apply_to_open(db, row, actor_id, settings)
     return row
 
 
@@ -114,6 +119,7 @@ async def decide(
     note: str | None,
     actor_id: uuid.UUID | None,
     two_people: bool,
+    settings: FeesSettings | None = None,
 ) -> StudentConcession:
     if row.status != "pending":
         raise Conflict("Already decided", code="fees.concession_decided")
@@ -132,7 +138,7 @@ async def decide(
         changes={"note": note},
     )
     if row.status == "approved":
-        await apply_to_open(db, row, actor_id)
+        await apply_to_open(db, row, actor_id, settings)
     return row
 
 
@@ -184,23 +190,54 @@ def _spread(budget: int, room: dict[int, int]) -> dict[int, int]:
     return parts
 
 
+def ordered(concessions: list[Concession], order: list[str] | None = None) -> list[Concession]:
+    """The order concessions are taken in: the RTE waiver first, then percent concessions,
+    then fixed amounts; within each, the school's own order (FeesSettings.concession_order),
+    and codes it doesn't list after those, by code."""
+    rank = {c: n for n, c in enumerate(order or [])}
+    return sorted(
+        concessions,
+        key=lambda c: (
+            c.code != RTE_CODE,
+            c.kind != "percent",
+            rank.get(c.code, len(rank)),
+            c.code,
+        ),
+    )
+
+
 def apply_lines(
-    lines: list[tuple[int, str]], concessions: list[Concession], instalment_share: int = 100
+    lines: list[tuple[int, str]],
+    concessions: list[Concession],
+    instalment_share: int | Fraction = 100,
+    mode: str = "in_turn",
+    order: list[str] | None = None,
 ) -> list[tuple[int, list[tuple[str, int]]]]:
     """Net amount and the concession taken, per concession, for each line of one invoice
     (given as amount and head kind). A percent concession comes off every line it covers.
-    A fixed concession is an amount per instalment (scaled by the instalment's share), split
-    across the lines it covers, so the invoice takes it once. Never below zero."""
-    left = [amount for amount, _ in lines]
+    A fixed concession is an amount per year spread over the instalments by their share
+    (a whole number is a percent; a Fraction is the instalment's weight over the total), split
+    across the lines it covers, so the invoice takes it once. Never below zero.
+
+    Percent concessions are taken in `ordered` order. With mode "in_turn" each one is worked
+    out on what the ones before it left (10% then 20% of 1,000 takes 100, then 180); with
+    "on_gross" each is worked out on the line's full amount (100 and 200), until nothing is
+    left."""
+    share = (
+        Fraction(instalment_share, 100) if isinstance(instalment_share, int) else instalment_share
+    )
+    gross = [amount for amount, _ in lines]
+    left = list(gross)
     taken: list[list[tuple[str, int]]] = [[] for _ in lines]
-    for c in sorted(concessions, key=lambda c: (c.kind != "percent", c.code)):
+    for c in ordered(concessions, order):
         room = {i: left[i] for i, (_, kind) in enumerate(lines) if kind in c.head_kinds and left[i]}
         if not room:
             continue
         if c.kind == "percent":
-            offs = {i: r * c.value // 100 for i, r in room.items()}
+            base = gross if mode == "on_gross" else left
+            offs = {i: base[i] * c.value // 100 for i in room}
         else:
-            offs = _spread(min(c.value * instalment_share // 100, sum(room.values())), room)
+            offs = _spread(min(int(c.value * share), sum(room.values())), room)
         for i, off in offs.items():
             off = min(off, left[i])
             if off:
@@ -217,16 +254,20 @@ def apply(
 
 
 async def apply_to_open(
-    db: AsyncSession, row: StudentConcession, actor_id: uuid.UUID | None
+    db: AsyncSession,
+    row: StudentConcession,
+    actor_id: uuid.UUID | None,
+    settings: FeesSettings | None = None,
 ) -> dict[str, int]:
     """A concession approved after invoices were issued: take it off the pupil's invoices of
     that year that are still open or part paid, with a ledger entry for each. An invoice that
     is then paid beyond what it bills gives the extra back as credit, used on other dues."""
     from app.modules.fees import ledger
     from app.modules.fees.invoices import status_of
-    from app.modules.fees.models import FeeHead, FeeInstalment, Invoice, InvoiceLine
+    from app.modules.fees.models import FeeHead, Invoice, InvoiceLine
     from app.modules.fees.payments import apply_credit, release
 
+    mode = settings.concession_mode if settings else "in_turn"
     c = await db.get(Concession, row.concession_id)
     assert c is not None
     invs = (
@@ -261,15 +302,21 @@ async def apply_to_open(
         todo = [(ln, kind) for ln, kind in lines if c.code not in ln.concession_codes]
         if not todo:
             continue
-        inst = await db.get(FeeInstalment, inv.instalment_id) if inv.instalment_id else None
-        share = inst.percent if inst else 100
-        results = apply_lines([(ln.gross - ln.concession, kind) for ln, kind in todo], [c], share)
+        share = await instalment_share(db, inv.instalment_id)
+        left = [(ln.gross - ln.concession, kind) for ln, kind in todo]
+        if c.kind == "percent" and mode == "on_gross":
+            gots = [
+                min(ln.gross * c.value // 100, room) if kind in c.head_kinds else 0
+                for (ln, kind), (room, _) in zip(todo, left, strict=True)
+            ]
+        else:
+            gots = [sum(a for _, a in took) for _, took in apply_lines(left, [c], share)]
         off = 0
-        for (ln, _), (_, took) in zip(todo, results, strict=True):
-            got = sum(a for _, a in took)
+        for (ln, _), got in zip(todo, gots, strict=True):
             if got:
                 ln.concession += got
                 ln.concession_codes = [*ln.concession_codes, c.code]
+                ln.concession_detail = {**(ln.concession_detail or {}), c.code: got}
                 off += got
         if not off:
             continue
@@ -307,6 +354,26 @@ async def apply_to_open(
             changes={"concession": c.code, "invoices": changed, "amount": amount},
         )
     return {"invoices": changed, "amount": amount}
+
+
+async def instalment_share(db: AsyncSession, instalment_id: uuid.UUID | None) -> Fraction:
+    """An instalment's weight over the weights of its structure's instalments; a whole
+    invoice when it has none."""
+    from sqlalchemy import func
+
+    from app.modules.fees.models import FeeInstalment
+
+    inst = await db.get(FeeInstalment, instalment_id) if instalment_id else None
+    if inst is None:
+        return Fraction(1)
+    total = (
+        await db.execute(
+            select(func.sum(FeeInstalment.weight)).where(
+                FeeInstalment.structure_id == inst.structure_id
+            )
+        )
+    ).scalar_one()
+    return Fraction(inst.weight, int(total or 1))
 
 
 def out(row: StudentConcession) -> dict[str, Any]:

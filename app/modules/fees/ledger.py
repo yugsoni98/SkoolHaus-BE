@@ -16,6 +16,8 @@ CASH, BANK, GATEWAY = "cash", "bank", "gateway_clearing"
 LATE_FEE = "income:late_fee"
 CHEQUES = "cheques_in_hand"
 REFUNDS = "refunds_paid"
+# Money refunded on a cheque that later bounced, until it is billed back to the family
+BOUNCED_REFUNDS = "bounced_refunds"
 
 
 def income(head_code: str) -> str:

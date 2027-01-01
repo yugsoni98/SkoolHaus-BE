@@ -17,9 +17,15 @@ from app.core.pdf import rupees, text_pdf
 from app.modules.access.actor import maker_checker
 from app.modules.audit.writer import audit
 from app.modules.fees import ledger
-from app.modules.fees.invoices import status_of
+from app.modules.fees.invoices import late_amount, status_of
 from app.modules.fees.ledger import Leg
-from app.modules.fees.models import Invoice, Payment, PaymentAllocation
+from app.modules.fees.models import (
+    Invoice,
+    InvoiceLine,
+    LateFeeRule,
+    Payment,
+    PaymentAllocation,
+)
 from app.modules.fees.settings import FeesSettings
 from app.modules.identity.models import Person
 from app.modules.people.models import Student, StudentGuardian
@@ -93,9 +99,11 @@ async def allocate(
     )
     left = pay.amount
     per_student: dict[uuid.UUID, int] = {}
+    rules = await _late_rules(db, {i.structure_id for i in invoices if i.late_fee})
     for inv in invoices:
         if left == 0:
             break
+        await _late_fee_not_owed(db, inv, rules, pay.received_on, left, actor_id)
         take = min(left, inv.due)
         if take <= 0:
             continue
@@ -131,6 +139,54 @@ async def allocate(
         actor_id,
     )
     await db.flush()
+
+
+async def _late_rules(
+    db: AsyncSession, structure_ids: set[uuid.UUID | None]
+) -> dict[uuid.UUID, LateFeeRule]:
+    ids = [i for i in structure_ids if i is not None]
+    if not ids:
+        return {}
+    rows = (
+        await db.execute(select(LateFeeRule).where(LateFeeRule.structure_id.in_(ids)))
+    ).scalars()
+    return {r.structure_id: r for r in rows}
+
+
+async def _late_fee_not_owed(
+    db: AsyncSession,
+    inv: Invoice,
+    rules: dict[uuid.UUID, LateFeeRule],
+    received_on: date,
+    left: int,
+    actor_id: uuid.UUID | None,
+) -> None:
+    """A receipt dated earlier than today, or a cheque handed in before it cleared, that
+    settles an invoice shows the late fee charged after that day was never owed: it comes
+    off, with a ledger entry, before the money is put against the invoice."""
+    rule = rules.get(inv.structure_id) if inv.structure_id else None
+    if rule is None or not inv.late_fee:
+        return
+    owed = max(0, late_amount(rule, inv.due_on, received_on) - inv.late_fee_waived)
+    extra = inv.late_fee - owed
+    if extra <= 0 or left < inv.due - extra:
+        return
+    inv.late_fee = owed
+    inv.status = status_of(inv)
+    await ledger.post(
+        db,
+        inv.org_id,
+        inv.school_id,
+        school_today(),
+        f"Late fee on {inv.number} not owed: paid on {received_on.strftime('%d/%m/%Y')}",
+        "late_fee",
+        inv.id,
+        [
+            Leg(ledger.LATE_FEE, debit=extra),
+            Leg(ledger.RECEIVABLE, credit=extra, student_id=inv.student_id),
+        ],
+        actor_id,
+    )
 
 
 async def _received(db: AsyncSession, pay: Payment) -> None:
@@ -180,6 +236,8 @@ async def collect(
         received_on=received,
         reference=reference,
         status="pending" if method == "cheque" else "cleared",
+        whole_family=whole_family,
+        cleared_on=None if method == "cheque" else received,
         provider_payment_id=provider_payment_id,
         gateway_order_id=gateway_order_id,
         created_by=actor_id,
@@ -204,14 +262,20 @@ async def collect(
 async def clear_cheque(
     db: AsyncSession, pay: Payment, whole_family: bool, actor_id: uuid.UUID | None
 ) -> Payment:
+    """A cheque that clears pays the dues as on the day it was handed in. One taken for the
+    whole family settles every child's dues, as it was taken."""
     if pay.method != "cheque" or pay.status != "pending":
         raise Conflict(
             "Only a cheque waiting to clear can be cleared", code="fees.not_pending_cheque"
         )
     pay.status = "cleared"
+    pay.cleared_on = school_today()
+    pay.whole_family = pay.whole_family or whole_family
     student = await db.get(Student, pay.student_id)
     assert student is not None
-    await allocate(db, pay, await family(db, student) if whole_family else [student.id], actor_id)
+    await allocate(
+        db, pay, await family(db, student) if pay.whole_family else [student.id], actor_id
+    )
     await _received(db, pay)
     await audit(
         db,
@@ -223,10 +287,18 @@ async def clear_cheque(
     return pay
 
 
-async def bounce(db: AsyncSession, pay: Payment, actor_id: uuid.UUID | None) -> Payment:
-    if pay.method != "cheque" or pay.status not in ("pending", "cleared"):
+async def bounce(
+    db: AsyncSession,
+    pay: Payment,
+    actor_id: uuid.UUID | None,
+    settings: FeesSettings | None = None,
+) -> Payment:
+    """A cheque that bounces reopens what it paid. Money already refunded on it went out for
+    a payment that never came in, so it is billed back to the family on an invoice of its
+    own, and the journal still balances."""
+    if pay.method != "cheque" or pay.status not in ("pending", "cleared", "refunded"):
         raise Conflict("Only a cheque can bounce", code="fees.not_cheque")
-    if pay.status == "cleared":
+    if pay.status in ("cleared", "refunded"):
         allocs = (
             (
                 await db.execute(
@@ -238,7 +310,7 @@ async def bounce(db: AsyncSession, pay: Payment, actor_id: uuid.UUID | None) -> 
         )
         back: dict[uuid.UUID, int] = {}
         for a in allocs:
-            inv = await db.get(Invoice, a.invoice_id)
+            inv = await db.get(Invoice, a.invoice_id, with_for_update=True)
             assert inv is not None
             inv.paid -= a.amount
             inv.status = status_of(inv)
@@ -246,6 +318,7 @@ async def bounce(db: AsyncSession, pay: Payment, actor_id: uuid.UUID | None) -> 
             await db.delete(a)
         if pay.unallocated:
             back[pay.student_id] = back.get(pay.student_id, 0) + pay.unallocated
+        refunded = pay.amount - sum(back.values())
         await ledger.post(
             db,
             pay.org_id,
@@ -255,10 +328,15 @@ async def bounce(db: AsyncSession, pay: Payment, actor_id: uuid.UUID | None) -> 
             "bounce",
             pay.id,
             [Leg(ledger.RECEIVABLE, debit=v, student_id=k) for k, v in back.items()]
+            + [Leg(ledger.BOUNCED_REFUNDS, debit=refunded)]
             + [Leg(ledger.BANK, credit=pay.amount)],
             actor_id,
         )
+        if refunded > 0:
+            await _bill_back_refund(db, pay, refunded, settings or FeesSettings(), actor_id)
     pay.status = "bounced"
+    pay.unallocated = 0
+    pay.bounced_on = school_today()
     await db.flush()
     await audit(
         db,
@@ -268,6 +346,79 @@ async def bounce(db: AsyncSession, pay: Payment, actor_id: uuid.UUID | None) -> 
         changes={"receipt": pay.receipt_number},
     )
     return pay
+
+
+async def _bill_back_refund(
+    db: AsyncSession,
+    pay: Payment,
+    amount: int,
+    settings: FeesSettings,
+    actor_id: uuid.UUID | None,
+) -> Invoice:
+    """An invoice for money refunded on a cheque that then bounced, due at once."""
+    from app.modules.academic.models import AcademicYear
+
+    today = school_today()
+    years = list(
+        (
+            await db.execute(
+                select(AcademicYear)
+                .where(AcademicYear.school_id == pay.school_id)
+                .order_by(AcademicYear.start_date.desc())
+            )
+        ).scalars()
+    )
+    year = next((y for y in years if y.start_date <= today <= y.end_date), None) or years[0]
+    school = await db.get(School, pay.school_id)
+    assert school is not None
+    seq = await next_number(db, pay.org_id, pay.school_id, "invoice", year.start_date.year)
+    inv = Invoice(
+        id=uuid7(),
+        org_id=pay.org_id,
+        school_id=pay.school_id,
+        student_id=pay.student_id,
+        year_id=year.id,
+        number=format_number(
+            settings.invoice_pattern, short=school.code, year=year.start_date.year, seq=seq
+        ),
+        label="Refund on a bounced cheque",
+        issued_on=today,
+        due_on=today,
+        gross=amount,
+        concession=0,
+        late_fee=0,
+        paid=0,
+        note=f"Refunded on cheque receipt {pay.receipt_number}, which bounced",
+        created_by=actor_id,
+    )
+    inv.status = status_of(inv)
+    db.add(inv)
+    await db.flush()
+    db.add(
+        InvoiceLine(
+            id=uuid7(),
+            org_id=pay.org_id,
+            school_id=pay.school_id,
+            invoice_id=inv.id,
+            head_code="REFUND",
+            gross=amount,
+        )
+    )
+    await ledger.post(
+        db,
+        pay.org_id,
+        pay.school_id,
+        today,
+        f"Invoice {inv.number}",
+        "invoice",
+        inv.id,
+        [
+            Leg(ledger.RECEIVABLE, debit=amount, student_id=pay.student_id),
+            Leg(ledger.BOUNCED_REFUNDS, credit=amount),
+        ],
+        actor_id,
+    )
+    return inv
 
 
 async def get(db: AsyncSession, payment_id: uuid.UUID) -> Payment:
@@ -336,6 +487,9 @@ def payment_out(p: Payment) -> dict[str, Any]:
         "status": p.status,
         "unallocated": p.unallocated,
         "refunded": p.refunded,
+        "whole_family": p.whole_family,
+        "cleared_on": p.cleared_on.isoformat() if p.cleared_on else None,
+        "bounced_on": p.bounced_on.isoformat() if p.bounced_on else None,
         "payer_name": p.payer_name,
         "cancel_reason": p.cancel_reason,
         "cancel_pending": p.cancel_requested_by is not None and p.status != "cancelled",

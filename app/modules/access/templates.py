@@ -302,6 +302,11 @@ ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
         "principal": ("fees.payment.cancel",),
         "accountant": ("fees.payment.cancel",),
     },
+    13: {
+        "org_owner": ("fees.late_fee.waive",),
+        "school_admin": ("fees.late_fee.waive",),
+        "principal": ("fees.late_fee.waive",),
+    },
 }
 CURRENT_VERSION = max(ADDITIONS, default=1)
 

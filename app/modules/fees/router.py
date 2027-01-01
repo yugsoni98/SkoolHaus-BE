@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import Select, func, select
 
-from app.core.clock import school_today
+from app.core.clock import school_date, school_today
 from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound, ValidationFailed
 from app.core.http.pagination import page_from_rows, paginate
@@ -40,6 +40,7 @@ from app.modules.fees.models import (
     GatewayAccount,
     Invoice,
     InvoiceLine,
+    LateFeeWaiver,
     Payment,
     ReconIssue,
     StudentConcession,
@@ -228,14 +229,15 @@ async def add_concession(body: ConcessionIn, actor: CurrentActor, db: TenantDB) 
 
 @router.post("/student-concessions", status_code=201, dependencies=[require(C_Q)])
 async def ask_concession(
-    body: StudentConcessionIn, actor: CurrentActor, db: TenantDB
+    body: StudentConcessionIn, request: Request, actor: CurrentActor, db: TenantDB
 ) -> dict[str, Any]:
     not_during_support(actor)
     student = await db.get(Student, body.student_id)
     if student is None:
         raise NotFound(code="record.not_found")
     _school(actor, C_Q, student.school_id)
-    return concessions.out(await concessions.request(db, body, actor.account_id))
+    s = await fees_settings(request, db, actor, student.school_id)
+    return concessions.out(await concessions.request(db, body, actor.account_id, s))
 
 
 @router.get("/student-concessions", dependencies=[require(I_R)])
@@ -261,7 +263,7 @@ async def decide_concession(
     s = await fees_settings(request, db, actor, row.school_id)
     return concessions.out(
         await concessions.decide(
-            db, row, body.approve, body.note, actor.account_id, s.concession_needs_two_people
+            db, row, body.approve, body.note, actor.account_id, s.concession_needs_two_people, s
         )
     )
 
@@ -479,6 +481,10 @@ async def run_late_fees(
     not_during_support(actor)
     _school(actor, I_G, school_id)
     day = on or school_today()
+    if day > school_today():
+        raise ValidationFailed(
+            "Late fees can't be worked out for a day still to come", code="fees.future_date"
+        )
     n = await invoices.apply_late_fees(db, school_id, day)
     await audit(
         db,
@@ -489,6 +495,73 @@ async def run_late_fees(
         changes={"on": day.isoformat(), "invoices_changed": n},
     )
     return {"invoices_changed": n}
+
+
+L_W = "fees.late_fee.waive"
+
+
+class WaiveIn(BaseModel):
+    reason: str = Field(min_length=5, max_length=300)
+    # paise to take off; all the late fee charged so far when left out
+    amount: int | None = Field(default=None, ge=0, le=10**11)
+    # no more late fee builds up on this invoice
+    stop_further: bool = False
+
+
+@router.post("/invoices/{invoice_id}/late-fee/waive", dependencies=[require(L_W)])
+async def waive_late_fee(
+    invoice_id: uuid.UUID, body: WaiveIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Take late fee off an invoice, with the reason; kept in the waiver list and the audit."""
+    not_during_support(actor)
+    inv = await db.get(Invoice, invoice_id, with_for_update=True)
+    if inv is None:
+        raise NotFound(code="record.not_found")
+    await visibility.get_visible(db, actor, L_W, inv.student_id)
+    inv = await invoices.waive_late_fee(
+        db, inv, body.amount, body.reason, body.stop_further, actor.account_id
+    )
+    return invoices.invoice_out(inv)
+
+
+@router.get("/late-fee-waivers", dependencies=[require(I_R)])
+async def list_waivers(
+    school_id: uuid.UUID,
+    actor: CurrentActor,
+    db: TenantDB,
+    student_id: uuid.UUID | None = None,
+    cursor: str | None = None,
+    limit: int = 200,
+) -> dict[str, object]:
+    """Late fee waived by hand: which invoice, how much, why and by whom."""
+    _school(actor, I_R, school_id)
+    stmt = select(LateFeeWaiver).where(LateFeeWaiver.school_id == school_id)
+    if student_id:
+        stmt = stmt.where(LateFeeWaiver.student_id == student_id)
+    rows, nxt = await _page(db, stmt, LateFeeWaiver.id, cursor, limit)
+    numbers = {
+        i.id: i.number
+        for i in (
+            await db.execute(select(Invoice).where(Invoice.id.in_([r.invoice_id for r in rows])))
+        ).scalars()
+    }
+    return {
+        "items": [
+            {
+                "id": str(r.id),
+                "invoice_id": str(r.invoice_id),
+                "invoice_number": numbers.get(r.invoice_id),
+                "student_id": str(r.student_id),
+                "amount": r.amount,
+                "stop_further": r.stop_further,
+                "reason": r.reason,
+                "by": str(r.created_by) if r.created_by else None,
+                "on": school_date(r.created_at).isoformat(),
+            }
+            for r in rows
+        ],
+        "next_cursor": nxt,
+    }
 
 
 # Payments -----------------------------------------------------------------------------
@@ -612,10 +685,14 @@ async def clear(
 
 
 @router.post("/payments/{payment_id}/bounce", dependencies=[require(P_R)])
-async def bounce(payment_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+async def bounce(
+    payment_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
     not_during_support(actor)
     pay = await _payment(db, actor, payment_id, P_R)
-    return payments.payment_out(await payments.bounce(db, pay, actor.account_id))
+    await db.refresh(pay, with_for_update=True)
+    s = await fees_settings(request, db, actor, pay.school_id)
+    return payments.payment_out(await payments.bounce(db, pay, actor.account_id, s))
 
 
 P_X = "fees.payment.cancel"
@@ -677,6 +754,8 @@ class OnlineOrderIn(BaseModel):
 class RefundIn(BaseModel):
     amount: int = Field(gt=0, le=10**11)
     reason: str = Field(min_length=3, max_length=300)
+    # Give back a refundable head, like a caution deposit, without reopening other dues.
+    head_id: uuid.UUID | None = None
 
 
 @router.put("/gateway-account", dependencies=[require(G_M)])
@@ -728,8 +807,13 @@ async def refund_payment(
 ) -> dict[str, Any]:
     not_during_support(actor)
     pay = await _payment(db, actor, payment_id, P_R)
+    head = None
+    if body.head_id:
+        head = await db.get(FeeHead, body.head_id)
+        if head is None or head.school_id != pay.school_id:
+            raise NotFound(code="record.not_found")
     return online.refund_out(
-        await online.refund(db, pay, body.amount, body.reason, actor.account_id)
+        await online.refund(db, pay, body.amount, body.reason, actor.account_id, head)
     )
 
 
@@ -1048,12 +1132,15 @@ async def report_defaulters(
 
 
 @router.get("/reports/rte-claim", dependencies=[require(R_R)])
-async def report_rte(year_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> Response:
+async def report_rte(
+    year_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
+) -> Response:
     year = await db.get(AcademicYear, year_id)
     if year is None:
         raise NotFound(code="record.not_found")
     _school(actor, R_R, year.school_id)
-    body, summary = await reports.rte_claim(db, year)
+    s = await fees_settings(request, db, actor, year.school_id)
+    body, summary = await reports.rte_claim(db, year, s.rte_claim_cap_per_child)
     await audit_download(
         db,
         "fees.rte_claim",

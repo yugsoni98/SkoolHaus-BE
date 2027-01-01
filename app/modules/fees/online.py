@@ -7,11 +7,11 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.clock import school_today
+from app.core.clock import school_date, school_today
 from app.core.config import get_settings
 from app.core.crypto import decrypt_field, encrypt_field
 from app.core.db.ids import uuid7
@@ -22,10 +22,12 @@ from app.modules.fees.gateway import Credentials, GatewayError
 from app.modules.fees.invoices import status_of
 from app.modules.fees.ledger import Leg
 from app.modules.fees.models import (
+    FeeHead,
     FeeRefund,
     GatewayAccount,
     GatewayOrder,
     Invoice,
+    InvoiceLine,
     Payment,
     PaymentAllocation,
     ReconIssue,
@@ -275,9 +277,12 @@ async def take_payment(
         "online",
         pid,
         None,
-        datetime.fromtimestamp(
-            int(entity.get("created_at", 0)) or datetime.now(UTC).timestamp(), UTC
-        ).date(),
+        # the school's own day: a payment at 00:30 IST belongs to that day, not the one before
+        school_date(
+            datetime.fromtimestamp(
+                int(entity.get("created_at", 0)) or datetime.now(UTC).timestamp(), UTC
+            )
+        ),
         order.whole_family,
         settings,
         None,
@@ -342,9 +347,11 @@ async def receive(
                 select(FeeRefund).where(FeeRefund.provider_refund_id == str(entity.get("id")))
             )
         ).scalar_one_or_none()
-        if ref is not None:
-            ref.status = "done" if event == "refund.processed" else "failed"
-            if ref.status == "failed":
+        if ref is not None and ref.status == "pending":
+            if event == "refund.processed":
+                ref.status = "done"
+            else:
+                await undo_refund(db, ref, None)
                 await _issue(db, acc, "refund_failed", {"refund": ref.provider_refund_id})
         result = "refund_updated" if ref else "unknown_refund"
     else:
@@ -364,15 +371,22 @@ async def refund(
     amount: int,
     reason: str,
     actor_id: uuid.UUID | None,
+    head: FeeHead | None = None,
 ) -> FeeRefund:
     """Gives money back. It comes out of any credit first, then reopens the newest dues
-    this payment settled, and the ledger records it on the day."""
+    this payment settled, and the ledger records it on the day. A refund of a refundable
+    head (a caution deposit given back when a pupil leaves) reopens nothing: the fee was
+    owed and paid, and the deposit goes back. The payment is locked first, so two refunds of
+    it at once can't both go through."""
+    await db.refresh(pay, with_for_update=True)
     if pay.status != "cleared":
         raise Conflict("Only a cleared payment can be refunded", code="fees.not_refundable")
     if amount <= 0 or amount > pay.amount - pay.refunded:
         raise ValidationFailed(
             "The refund is more than what is left of the payment", code="fees.refund_amount"
         )
+    if head is not None:
+        await _check_head_refund(db, pay, head, amount)
     provider_refund: str | None = None
     if pay.method == "online":
         order = await db.get(GatewayOrder, pay.gateway_order_id) if pay.gateway_order_id else None
@@ -389,12 +403,14 @@ async def refund(
             ) from e
     left = amount
     back: dict[uuid.UUID, int] = {}
-    from_credit = min(left, pay.unallocated)
+    detail: dict[str, Any] = {"credit": 0, "allocations": []}
+    from_credit = 0 if head is not None else min(left, pay.unallocated)
     if from_credit:
         pay.unallocated -= from_credit
         back[pay.student_id] = from_credit
+        detail["credit"] = from_credit
         left -= from_credit
-    if left:
+    if left and head is None:
         allocs = (
             (
                 await db.execute(
@@ -418,6 +434,9 @@ async def refund(
             if a.amount == 0:
                 await db.delete(a)
             back[a.student_id] = back.get(a.student_id, 0) + take
+            detail["allocations"].append(
+                {"invoice_id": str(inv.id), "student_id": str(a.student_id), "amount": take}
+            )
             left -= take
     pay.refunded += amount
     if pay.refunded == pay.amount:
@@ -432,9 +451,16 @@ async def refund(
         method=pay.method,
         status="pending" if provider_refund else "done",
         provider_refund_id=provider_refund,
+        head_id=head.id if head else None,
+        detail={"head": head.code} if head else detail,
         created_by=actor_id,
     )
     db.add(row)
+    debits = (
+        [Leg(ledger.income(head.code), debit=amount)]
+        if head is not None
+        else [Leg(ledger.RECEIVABLE, debit=v, student_id=k) for k, v in back.items()]
+    )
     await ledger.post(
         db,
         pay.org_id,
@@ -443,8 +469,7 @@ async def refund(
         f"Refund on {pay.receipt_number}",
         "refund",
         row.id,
-        [Leg(ledger.RECEIVABLE, debit=v, student_id=k) for k, v in back.items()]
-        + [Leg(ACCOUNT[pay.method], credit=amount)],
+        [*debits, Leg(ACCOUNT[pay.method], credit=amount)],
         actor_id,
     )
     await db.flush()
@@ -453,9 +478,123 @@ async def refund(
         "fees.payment.refunded",
         target_type="student",
         target_id=pay.student_id,
-        changes={"receipt": pay.receipt_number, "amount": amount, "reason": reason},
+        changes={
+            "receipt": pay.receipt_number,
+            "amount": amount,
+            "reason": reason,
+            "head": head.code if head else None,
+        },
     )
     return row
+
+
+async def _check_head_refund(db: AsyncSession, pay: Payment, head: FeeHead, amount: int) -> None:
+    """Only a refundable head, and no more than this payment paid towards it, less what was
+    given back on it already."""
+    if head.school_id != pay.school_id or not head.refundable:
+        raise ValidationFailed(
+            "Only a refundable fee head, like a caution deposit, can be given back this way",
+            code="fees.head_not_refundable",
+        )
+    rows = (
+        await db.execute(
+            select(PaymentAllocation.amount, InvoiceLine.gross - InvoiceLine.concession)
+            .join(InvoiceLine, InvoiceLine.invoice_id == PaymentAllocation.invoice_id)
+            .where(PaymentAllocation.payment_id == pay.id, InvoiceLine.head_id == head.id)
+        )
+    ).all()
+    paid = sum(min(int(a), int(net)) for a, net in rows)
+    before = (
+        await db.execute(
+            select(func.coalesce(func.sum(FeeRefund.amount), 0)).where(
+                FeeRefund.payment_id == pay.id,
+                FeeRefund.head_id == head.id,
+                FeeRefund.status != "failed",
+            )
+        )
+    ).scalar_one()
+    if amount > paid - int(before):
+        raise ValidationFailed(
+            f"This receipt paid {paid - int(before)} paise of {head.code} that can be given back",
+            code="fees.refund_amount",
+            details={"refundable": paid - int(before)},
+        )
+
+
+async def undo_refund(db: AsyncSession, ref: FeeRefund, actor_id: uuid.UUID | None) -> None:
+    """A refund the gateway couldn't make: the money never left, so everything the refund
+    did is put back. Its journal is mirrored, the payment's refunded total comes down, and
+    the dues it reopened are paid again where they are still open; what can't go back on
+    an invoice (it was paid another way since) stays as credit on the payment."""
+    pay = await db.get(Payment, ref.payment_id, with_for_update=True)
+    assert pay is not None
+    ref.status = "failed"
+    await ledger.reverse(
+        db,
+        pay.org_id,
+        pay.school_id,
+        school_today(),
+        f"Refund on {pay.receipt_number} failed",
+        "refund_failed",
+        ref.id,
+        ("refund",),
+        actor_id,
+    )
+    pay.refunded -= ref.amount
+    if pay.status == "refunded":
+        pay.status = "cleared"
+    if ref.head_id is None:
+        pay.unallocated += int(ref.detail.get("credit", 0))
+        for item in ref.detail.get("allocations", []):
+            inv = await db.get(Invoice, uuid.UUID(item["invoice_id"]), with_for_update=True)
+            assert inv is not None
+            amount = int(item["amount"])
+            take = min(amount, inv.due) if inv.status in ("open", "part_paid") else 0
+            if take > 0:
+                inv.paid += take
+                inv.status = status_of(inv)
+                db.add(
+                    PaymentAllocation(
+                        id=uuid7(),
+                        org_id=pay.org_id,
+                        school_id=pay.school_id,
+                        payment_id=pay.id,
+                        invoice_id=inv.id,
+                        student_id=inv.student_id,
+                        amount=take,
+                    )
+                )
+            rest = amount - take
+            if rest:
+                pay.unallocated += rest
+                if inv.student_id != pay.student_id:  # the credit sits with the payer
+                    await ledger.post(
+                        db,
+                        pay.org_id,
+                        pay.school_id,
+                        school_today(),
+                        f"Credit from {inv.number} back to receipt {pay.receipt_number}",
+                        "credit_move",
+                        pay.id,
+                        [
+                            Leg(ledger.RECEIVABLE, debit=rest, student_id=inv.student_id),
+                            Leg(ledger.RECEIVABLE, credit=rest, student_id=pay.student_id),
+                        ],
+                        actor_id,
+                    )
+    await db.flush()
+    if pay.unallocated:
+        from app.modules.fees.payments import apply_credit
+
+        await apply_credit(db, pay.student_id)
+    await audit(
+        db,
+        "fees.refund.failed",
+        target_type="student",
+        target_id=pay.student_id,
+        school_id=pay.school_id,
+        changes={"receipt": pay.receipt_number, "amount": ref.amount, "put_back": True},
+    )
 
 
 def refund_out(r: FeeRefund) -> dict[str, Any]:
@@ -466,6 +605,7 @@ def refund_out(r: FeeRefund) -> dict[str, Any]:
         "reason": r.reason,
         "method": r.method,
         "status": r.status,
+        "head_id": str(r.head_id) if r.head_id else None,
     }
 
 

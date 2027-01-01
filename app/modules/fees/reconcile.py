@@ -5,6 +5,9 @@
 - captured at the gateway, order unknown: an issue for the accountant
 - a receipt here that the gateway doesn't list: an issue
 - orders never paid within their time are marked expired
+
+Both sides go by the school's own day (India): the gateway's list is asked for midnight to
+midnight IST, and an online receipt is dated in IST too.
 """
 
 import uuid
@@ -79,6 +82,8 @@ async def reconcile_school(
             if str(p["id"]) in ours:
                 continue
             result = await online.take_payment(db, acc, p, settings_for)
+            if result == "already_recorded":  # a receipt here already, on another day
+                continue
             if result == "recorded":
                 out["recovered"] += 1
                 pay = (

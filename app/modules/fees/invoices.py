@@ -3,6 +3,7 @@ one invoice per student and instalment."""
 
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from fractions import Fraction
 from typing import Any
 
 from sqlalchemy import select
@@ -30,11 +31,14 @@ from app.modules.people.models import Enrolment, Student
 from app.modules.platform.models import School
 
 
-def split(amount: int, shares: list[int], one_time: bool) -> list[int]:
-    """Split by percent to the paise; the remainder goes on the first instalment."""
+def split(amount: int, weights: list[int], one_time: bool) -> list[int]:
+    """Split by the instalments' weights to the paise, so the parts always add up to the
+    amount: 25/25/25/25, 40/30/30, or twelve equal months at 1 each. The few paise left over
+    go on the first instalment."""
     if one_time:
-        return [amount] + [0] * (len(shares) - 1)
-    parts = [amount * s // 100 for s in shares]
+        return [amount] + [0] * (len(weights) - 1)
+    total = sum(weights) or 1
+    parts = [amount * w // total for w in weights]
     parts[0] += amount - sum(parts)
     return parts
 
@@ -75,6 +79,13 @@ async def newly_admitted(db: AsyncSession, year: AcademicYear, kids: list[Any]) 
         and e.previous_status != "same_school"
         and admitted_on >= since
     }
+
+
+def _detail(taken: list[tuple[str, int]]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for code, amt in taken:
+        out[code] = out.get(code, 0) + amt
+    return out
 
 
 async def _new_invoice(
@@ -134,6 +145,7 @@ async def _new_invoice(
                 gross=g,
                 concession=o,
                 concession_codes=[c for c, _ in taken],
+                concession_detail=_detail(taken),
             )
         )
         legs.append(Leg(ledger.income(h.code), credit=g))
@@ -173,6 +185,7 @@ async def generate(
     )
     made, skipped, total = 0, 0, 0
     invoiced: set[uuid.UUID] = set()
+    covered = await _billed_periods(db, year)
     for st in structures:
         insts = list(
             (
@@ -192,8 +205,9 @@ async def generate(
                 )
             ).all()
         )
-        shares = [i.percent for i in insts]
-        per_line = {ln.id: split(ln.amount, shares, False) for ln, h in lines}
+        weights = [i.weight for i in insts]
+        total_weight = sum(weights) or 1
+        per_line = {ln.id: split(ln.amount, weights, False) for ln, h in lines}
         kids = list(
             (
                 await db.execute(
@@ -230,7 +244,12 @@ async def generate(
                 inst = insts[idx]
                 if inst.due_on > up_to:
                     continue
-                if (e.student_id, inst.id) in have:
+                if (e.student_id, inst.id) in have or any(
+                    sid != st.id and start <= inst.due_on < end
+                    for sid, start, end in covered.get(e.student_id, ())
+                ):
+                    # already billed, here or, for a pupil who changed class, under the
+                    # structure of the class they were in for that period
                     skipped += 1
                     continue
                 parts = []
@@ -244,7 +263,11 @@ async def generate(
                 if not parts:  # e.g. an admission-fee instalment for a continuing pupil
                     continue
                 results = concessions.apply_lines(
-                    [(g, h.kind) for h, g in parts], cons, inst.percent
+                    [(g, h.kind) for h, g in parts],
+                    cons,
+                    Fraction(inst.weight, total_weight),
+                    settings.concession_mode,
+                    settings.concession_order,
                 )
                 rows = [
                     (h, g, g - net, taken)
@@ -285,6 +308,44 @@ async def generate(
     return {"dry_run": dry_run, "invoices": made, "already_issued": skipped, "amount": total}
 
 
+async def _billed_periods(
+    db: AsyncSession, year: AcademicYear
+) -> dict[uuid.UUID, list[tuple[uuid.UUID, date, date]]]:
+    """For each pupil, the stretches of the year their structure invoices already cover: an
+    instalment runs from its due date to the next instalment's. A pupil who moves to a class
+    under another structure isn't billed again for a stretch they have paid for."""
+    rows = (
+        await db.execute(
+            select(Invoice.student_id, Invoice.structure_id, Invoice.instalment_id).where(
+                Invoice.year_id == year.id,
+                Invoice.structure_id.is_not(None),
+                Invoice.instalment_id.is_not(None),
+                Invoice.status != "cancelled",
+            )
+        )
+    ).all()
+    if not rows:
+        return {}
+    insts = list(
+        (
+            await db.execute(
+                select(FeeInstalment)
+                .where(FeeInstalment.structure_id.in_({r[1] for r in rows}))
+                .order_by(FeeInstalment.structure_id, FeeInstalment.due_on)
+            )
+        ).scalars()
+    )
+    span: dict[uuid.UUID, tuple[date, date]] = {}
+    for a, b in zip(insts, [*insts[1:], None], strict=True):
+        end = b.due_on if b is not None and b.structure_id == a.structure_id else date.max
+        span[a.id] = (a.due_on, end)
+    out: dict[uuid.UUID, list[tuple[uuid.UUID, date, date]]] = {}
+    for student_id, structure_id, instalment_id in rows:
+        if structure_id is not None and instalment_id in span:
+            out.setdefault(student_id, []).append((structure_id, *span[instalment_id]))
+    return out
+
+
 def late_amount(rule: LateFeeRule, due_on: date, today: date) -> int:
     start = due_on + timedelta(days=rule.grace_days)
     if today <= start:
@@ -294,7 +355,57 @@ def late_amount(rule: LateFeeRule, due_on: date, today: date) -> int:
     return min(raw, rule.cap)
 
 
+async def waiting_on_cheques(db: AsyncSession, school_id: uuid.UUID) -> set[uuid.UUID]:
+    """Invoices a cheque still clearing will pay, oldest dues first, as it will when it
+    clears. Late fee doesn't build up on them meanwhile."""
+    from app.modules.fees.models import Payment
+    from app.modules.fees.payments import family
+
+    cheques = (
+        (
+            await db.execute(
+                select(Payment).where(
+                    Payment.school_id == school_id,
+                    Payment.method == "cheque",
+                    Payment.status == "pending",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    covered: set[uuid.UUID] = set()
+    for chq in cheques:
+        students = [chq.student_id]
+        if chq.whole_family:
+            student = await db.get(Student, chq.student_id)
+            if student is not None:
+                students = await family(db, student)
+        invs = (
+            await db.execute(
+                select(Invoice)
+                .where(
+                    Invoice.student_id.in_(students),
+                    Invoice.school_id == school_id,
+                    Invoice.status.in_(("open", "part_paid")),
+                )
+                .order_by(Invoice.due_on, Invoice.created_at)
+            )
+        ).scalars()
+        left = chq.amount
+        for inv in invs:
+            if left <= 0:
+                break
+            if inv.id in covered:  # another cheque already pays it
+                continue
+            covered.add(inv.id)
+            left -= inv.due
+    return covered
+
+
 async def apply_late_fees(db: AsyncSession, school_id: uuid.UUID, today: date) -> int:
+    """Late fee as of `today` on overdue invoices, less any waived by hand. None on an
+    invoice whose late fee was stopped, or that a cheque still clearing will pay."""
     rules = {
         r.structure_id: r
         for r in (
@@ -305,20 +416,28 @@ async def apply_late_fees(db: AsyncSession, school_id: uuid.UUID, today: date) -
         return 0
     changed = 0
     rows = (
-        await db.execute(
-            select(Invoice)
-            .where(
-                Invoice.school_id == school_id,
-                Invoice.status.in_(("open", "part_paid")),
-                Invoice.due_on < today,
-                Invoice.structure_id.in_(rules),
+        (
+            await db.execute(
+                select(Invoice)
+                .where(
+                    Invoice.school_id == school_id,
+                    Invoice.status.in_(("open", "part_paid")),
+                    Invoice.due_on < today,
+                    Invoice.structure_id.in_(rules),
+                    Invoice.late_fee_stopped.is_(False),
+                )
+                .with_for_update()
             )
-            .with_for_update()
         )
-    ).scalars()
+        .scalars()
+        .all()
+    )
+    clearing = await waiting_on_cheques(db, school_id) if rows else set()
     for inv in rows:
         assert inv.structure_id is not None
-        target = late_amount(rules[inv.structure_id], inv.due_on, today)
+        if inv.id in clearing:
+            continue
+        target = late_amount(rules[inv.structure_id], inv.due_on, today) - inv.late_fee_waived
         delta = target - inv.late_fee
         if delta <= 0:
             continue
@@ -342,6 +461,86 @@ async def apply_late_fees(db: AsyncSession, school_id: uuid.UUID, today: date) -
     return changed
 
 
+async def waive_late_fee(
+    db: AsyncSession,
+    inv: Invoice,
+    amount: int | None,
+    reason: str,
+    stop_further: bool,
+    actor_id: uuid.UUID | None,
+) -> Invoice:
+    """Take late fee off an invoice by hand: all of it charged so far unless an amount is
+    given, and, with stop_further, none builds up after. Who, how much and why are kept. A
+    waiver on an invoice already paid in full gives the difference back as credit."""
+    from app.modules.fees.models import LateFeeWaiver
+    from app.modules.fees.payments import apply_credit, release
+
+    if inv.status == "cancelled":
+        raise Conflict("This invoice is void", code="fees.invoice_void")
+    off = inv.late_fee if amount is None else amount
+    if off > inv.late_fee:
+        raise ValidationFailed(
+            "That is more than the late fee on this invoice",
+            code="fees.waiver_amount",
+            details={"late_fee": inv.late_fee},
+        )
+    if off == 0 and not stop_further:
+        raise ValidationFailed("There is no late fee to waive", code="fees.waiver_amount")
+    over = inv.paid - (inv.gross - inv.concession + inv.late_fee - off)
+    if over > 0:
+        await release(db, inv, over, actor_id)
+    inv.late_fee -= off
+    inv.late_fee_waived += off
+    inv.late_fee_stopped = inv.late_fee_stopped or stop_further
+    inv.status = status_of(inv)
+    inv.updated_by = actor_id
+    if off:
+        await ledger.post(
+            db,
+            inv.org_id,
+            inv.school_id,
+            school_today(),
+            f"Late fee waived on {inv.number}",
+            "late_fee",
+            inv.id,
+            [
+                Leg(ledger.LATE_FEE, debit=off),
+                Leg(ledger.RECEIVABLE, credit=off, student_id=inv.student_id),
+            ],
+            actor_id,
+        )
+    db.add(
+        LateFeeWaiver(
+            id=uuid7(),
+            org_id=inv.org_id,
+            school_id=inv.school_id,
+            invoice_id=inv.id,
+            student_id=inv.student_id,
+            amount=off,
+            stop_further=stop_further,
+            reason=reason,
+            created_by=actor_id,
+        )
+    )
+    await db.flush()
+    if over > 0:
+        await apply_credit(db, inv.student_id)
+    await audit(
+        db,
+        "fees.late_fee.waived",
+        target_type="student",
+        target_id=inv.student_id,
+        school_id=inv.school_id,
+        changes={
+            "invoice": inv.number,
+            "amount": off,
+            "stop_further": stop_further,
+            "reason": reason,
+        },
+    )
+    return inv
+
+
 def invoice_out(inv: Invoice, lines: list[InvoiceLine] | None = None) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": str(inv.id),
@@ -354,6 +553,8 @@ def invoice_out(inv: Invoice, lines: list[InvoiceLine] | None = None) -> dict[st
         "gross": inv.gross,
         "concession": inv.concession,
         "late_fee": inv.late_fee,
+        "late_fee_waived": inv.late_fee_waived,
+        "late_fee_stopped": inv.late_fee_stopped,
         "paid": inv.paid,
         "due": inv.due,
         "year_id": str(inv.year_id),

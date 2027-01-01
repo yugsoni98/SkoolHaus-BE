@@ -59,10 +59,18 @@ async def _check(db: AsyncSession, year: AcademicYear, body: StructureIn) -> Non
     bad = [g for g in body.grade_levels if g not in GRADE_CODES]
     if bad:
         raise ValidationFailed(f"Unknown grades: {', '.join(bad)}", code="academic.grade")
-    if sum(i.percent for i in body.instalments) != 100:
+    by_weight = [i.weight is not None for i in body.instalments]
+    if any(by_weight) and not all(by_weight):
         raise ValidationFailed(
-            "Instalment shares must add up to 100%", code="fees.instalment_total"
+            "Give every instalment a weight, or every one a percent", code="fees.instalment_share"
         )
+    if not any(by_weight):
+        if any(i.percent is None for i in body.instalments):
+            raise ValidationFailed("Give every instalment its share", code="fees.instalment_share")
+        if sum(i.percent or 0 for i in body.instalments) != 100:
+            raise ValidationFailed(
+                "Instalment shares must add up to 100%", code="fees.instalment_total"
+            )
     for i in body.instalments:
         if not year.start_date <= i.due_on <= year.end_date:
             raise ValidationFailed(
@@ -102,6 +110,10 @@ async def _write_parts(db: AsyncSession, row: FeeStructure, body: StructureIn) -
                 amount=ln.amount,
             )
         )
+    weights = [i.weight if i.weight is not None else (i.percent or 0) for i in body.instalments]
+    total = sum(weights) or 1
+    shown = {id(i): w * 100 // total for i, w in zip(body.instalments, weights, strict=True)}
+    weight_of = {id(i): w for i, w in zip(body.instalments, weights, strict=True)}
     for n, i in enumerate(sorted(body.instalments, key=lambda x: x.due_on), start=1):
         db.add(
             FeeInstalment(
@@ -112,7 +124,8 @@ async def _write_parts(db: AsyncSession, row: FeeStructure, body: StructureIn) -
                 position=n,
                 label=i.label,
                 due_on=i.due_on,
-                percent=i.percent,
+                percent=i.percent if i.percent is not None else shown[id(i)],
+                weight=weight_of[id(i)],
             )
         )
     if body.late_fee:
@@ -256,13 +269,16 @@ async def parts(db: AsyncSession, row: FeeStructure) -> dict[str, Any]:
             .order_by(FeeHead.code)
         )
     ).all()
-    inst = (
-        await db.execute(
-            select(FeeInstalment)
-            .where(FeeInstalment.structure_id == row.id)
-            .order_by(FeeInstalment.position)
-        )
-    ).scalars()
+    inst = list(
+        (
+            await db.execute(
+                select(FeeInstalment)
+                .where(FeeInstalment.structure_id == row.id)
+                .order_by(FeeInstalment.position)
+            )
+        ).scalars()
+    )
+    by_percent = sum(i.weight for i in inst) == 100 and all(i.weight == i.percent for i in inst)
     late = (
         await db.execute(select(LateFeeRule).where(LateFeeRule.structure_id == row.id))
     ).scalar_one_or_none()
@@ -292,9 +308,12 @@ async def parts(db: AsyncSession, row: FeeStructure) -> dict[str, Any]:
                 "label": i.label,
                 "due_on": i.due_on.isoformat(),
                 "percent": i.percent,
+                "weight": i.weight,
             }
             for i in inst
         ],
+        # "percent": shares in whole percents; "weight": shares by weight, e.g. equal months
+        "split": "percent" if by_percent else "weight",
         "late_fee": None
         if late is None
         else {

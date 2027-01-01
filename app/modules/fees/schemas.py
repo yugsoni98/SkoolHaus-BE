@@ -37,9 +37,13 @@ class LineIn(BaseModel):
 
 
 class InstalmentIn(BaseModel):
+    """An instalment's share is a whole percent (all of them adding up to 100), or a weight
+    against the others (1 each for equal months, which a percent can't split exactly)."""
+
     label: str = Field(min_length=1, max_length=60)
     due_on: date
-    percent: int = Field(ge=0, le=100)
+    percent: int | None = Field(default=None, ge=0, le=100)
+    weight: int | None = Field(default=None, ge=1, le=1000)
 
 
 class LateRuleIn(BaseModel):
