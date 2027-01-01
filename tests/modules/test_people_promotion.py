@@ -49,14 +49,7 @@ def _in_last_month(monkeypatch: pytest.MonkeyPatch, year: dict[str, Any]) -> Non
     from app.modules.people import leaving
 
     end = date.fromisoformat(str(year["end_date"]))
-
-    class LastMonth(date):
-        @classmethod
-        def today(cls) -> "LastMonth":
-            d = end - timedelta(days=2)
-            return cls(d.year, d.month, d.day)
-
-    monkeypatch.setattr(leaving, "date", LastMonth)
+    monkeypatch.setattr(leaving, "school_today", lambda: end - timedelta(days=2))
 
 
 async def test_a_school_opening_class_7_next_year(client: AsyncClient) -> None:
