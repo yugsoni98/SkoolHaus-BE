@@ -6,14 +6,14 @@
 # The same image runs the API (default command), the background worker and migrations; see
 # docker-compose.full.yml.
 
-FROM python:3.12-slim AS build
+FROM python:3.15-slim AS build
 RUN pip install --no-cache-dir uv==0.11.32
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/opt/venv
 WORKDIR /srv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-FROM python:3.12-slim AS runtime
+FROM python:3.15-slim AS runtime
 ENV PATH=/opt/venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     FILES_DIR=/srv/data/files JWT_KEY_FILE=/srv/data/keys/jwt_ed25519.pem \
     WEB_CONCURRENCY=2
