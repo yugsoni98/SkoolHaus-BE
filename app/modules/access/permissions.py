@@ -3,10 +3,10 @@
 import json
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.redis import get_redis
@@ -24,6 +24,11 @@ class Scope:
     # Section scope: the sections the account teaches now, and the schools they belong to.
     sections: frozenset[uuid.UUID] = frozenset()
     section_schools: frozenset[uuid.UUID] = frozenset()
+    # The schools that really belong to the organisation, set when the signed-in person is
+    # loaded. An organisation-wide scope then covers only these, so a school id from another
+    # organisation named in a form or header is never taken as covered. None: not bound
+    # (grant checks, which compare scopes with each other).
+    bound: frozenset[uuid.UUID] | None = None
 
     def merge(self, other: "Scope") -> "Scope":
         return Scope(
@@ -32,18 +37,29 @@ class Scope:
             self.own or other.own,
             self.sections | other.sections,
             self.section_schools | other.section_schools,
+            self.bound if self.bound is not None else other.bound,
         )
+
+    def within(self, schools: frozenset[uuid.UUID]) -> "Scope":
+        return replace(self, bound=schools)
+
+    def _ours(self, school_id: uuid.UUID) -> bool:
+        return self.bound is None or school_id in self.bound
 
     def covers_school(self, school_id: uuid.UUID) -> bool:
         """The whole school: organisation or school scope."""
-        return self.org or school_id in self.schools
+        return (self.org or school_id in self.schools) and self._ours(school_id)
 
     def touches_school(self, school_id: uuid.UUID) -> bool:
         """Any part of the school, including through a section the account teaches."""
-        return self.covers_school(school_id) or school_id in self.section_schools
+        return self.covers_school(school_id) or (
+            school_id in self.section_schools and self._ours(school_id)
+        )
 
     def covers_section(self, school_id: uuid.UUID, section_id: uuid.UUID) -> bool:
-        return self.covers_school(school_id) or section_id in self.sections
+        return self.covers_school(school_id) or (
+            section_id in self.sections and self._ours(school_id)
+        )
 
     def contains(self, other: "Scope") -> bool:
         """True when everything `other` reaches, this scope reaches too. A section is
@@ -66,6 +82,10 @@ class Effective:
 
     def has(self, code: str) -> bool:
         return code in self.codes
+
+    def within(self, schools: frozenset[uuid.UUID]) -> "Effective":
+        """Every scope limited to the organisation's own schools (see Scope.bound)."""
+        return Effective({c: s.within(schools) for c, s in self.codes.items()}, self.templates)
 
     def scope(self, code: str) -> Scope:
         return self.codes.get(code, Scope())
@@ -183,6 +203,12 @@ async def without_sensitive(session: AsyncSession, eff: Effective) -> Effective:
     rows = await session.execute(select(Permission.code).where(Permission.sensitive.is_(True)))
     drop = set(rows.scalars())
     return Effective({c: s for c, s in eff.codes.items() if c not in drop}, eff.templates)
+
+
+async def org_schools(session: AsyncSession, org_id: uuid.UUID) -> frozenset[uuid.UUID]:
+    """The ids of the organisation's own schools (the session is already in its tenant)."""
+    rows = await session.execute(text("SELECT id FROM school WHERE org_id = :org"), {"org": org_id})
+    return frozenset(rows.scalars())
 
 
 async def effective(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> Effective:

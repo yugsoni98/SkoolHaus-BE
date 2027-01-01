@@ -57,6 +57,7 @@ async def acting_as(db: AsyncSession, job: Job) -> AsyncIterator[Actor]:
     eff = await permissions.effective(db, job.org_id, job.account_id)
     if supported_by is not None:
         eff = await permissions.without_sensitive(db, eff)
+    eff = eff.within(await permissions.org_schools(db, job.org_id))
     actor = Actor(
         job.account_id,
         job.org_id,

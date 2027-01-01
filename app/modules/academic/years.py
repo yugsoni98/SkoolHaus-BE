@@ -95,7 +95,8 @@ async def create_year(
             code="academic.early_start",
         )
     school = await db.get(School, school_id)
-    assert school is not None
+    if school is None:
+        raise NotFound(code="record.not_found")
     year = AcademicYear(
         id=uuid7(),
         org_id=school.org_id,
