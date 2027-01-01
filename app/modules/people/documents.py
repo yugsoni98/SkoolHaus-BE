@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.clock import school_today
 from app.core.db.ids import uuid7
 from app.core.files import storage
-from app.core.http.errors import NotFound, ValidationFailed
+from app.core.http.errors import Conflict, NotFound, ValidationFailed
 from app.modules.audit.writer import audit
 from app.modules.people.models import ConsentRecord, Enrolment, PersonDocument, Student
 
@@ -27,6 +27,7 @@ KINDS = (
     "address_proof",
     "qualification",
     "police_verification",
+    "consent_form",
     "other",
 )
 PURPOSES = ("apaar", "photo_public", "third_party_sharing", "marketing", "whatsapp")
@@ -156,7 +157,30 @@ async def record_consent(
     method: str,
     note: str | None,
     actor_id: uuid.UUID | None,
+    proof_document_id: uuid.UUID | None = None,
+    paper_kept_at: str | None = None,
 ) -> ConsentRecord:
+    """A paper form needs proof: a scan of it uploaded as a consent_form document of this
+    student, or a note of where the form is kept."""
+    if student.erased_at is not None:
+        raise Conflict("This pupil's data was erased", code="people.student_erased")
+    kept_at = (paper_kept_at or "").strip() or None
+    if proof_document_id is not None:
+        doc = await db.get(PersonDocument, proof_document_id)
+        if (
+            doc is None
+            or doc.subject_type != "student"
+            or doc.subject_id != student.id
+            or doc.kind != "consent_form"
+        ):
+            raise ValidationFailed(
+                "The scan must be this student's consent form", code="people.consent_proof"
+            )
+    if method == "paper" and proof_document_id is None and kept_at is None:
+        raise ValidationFailed(
+            "A paper form needs a scan or photo of it, or a note of where it is kept",
+            code="people.consent_proof_needed",
+        )
     row = ConsentRecord(
         id=uuid7(),
         org_id=student.org_id,
@@ -167,6 +191,8 @@ async def record_consent(
         given=given,
         method=method,
         note=note,
+        proof_document_id=proof_document_id,
+        paper_kept_at=kept_at,
         created_by=actor_id,
     )
     db.add(row)
@@ -176,9 +202,31 @@ async def record_consent(
         "people.consent." + ("given" if given else "withdrawn"),
         target_type="student",
         target_id=student.id,
-        changes={"purpose": purpose, "method": method},
+        changes={
+            "purpose": purpose,
+            "method": method,
+            "proof": proof_kind(row),
+        },
     )
     return row
+
+
+def proof_kind(r: ConsentRecord) -> str | None:
+    """scan, note, missing (paper with neither) or None where no paper is involved."""
+    if r.proof_document_id is not None:
+        return "scan"
+    if r.paper_kept_at:
+        return "note"
+    return "missing" if r.method == "paper" else None
+
+
+def proof_out(r: ConsentRecord) -> dict[str, Any]:
+    return {
+        "method": r.method,
+        "proof": proof_kind(r),
+        "proof_document_id": str(r.proof_document_id) if r.proof_document_id else None,
+        "paper_kept_at": r.paper_kept_at,
+    }
 
 
 async def consents(db: AsyncSession, student_id: uuid.UUID) -> dict[str, Any]:
@@ -202,7 +250,7 @@ async def consents(db: AsyncSession, student_id: uuid.UUID) -> dict[str, Any]:
             {
                 "purpose": r.purpose,
                 "given": r.given,
-                "method": r.method,
+                **proof_out(r),
                 "guardian_id": str(r.guardian_id) if r.guardian_id else None,
                 "at": r.created_at.isoformat() if r.created_at else None,
             }

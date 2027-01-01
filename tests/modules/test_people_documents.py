@@ -135,6 +135,12 @@ async def test_consents_keep_history_and_guardians_record_their_own(client: Asyn
     staff = await client.post(
         f"{P}/students/{s['id']}/consents",
         headers=owner,
-        json={"purpose": "photo_public", "given": True, "method": "paper", "guardian_id": gid},
+        json={
+            "purpose": "photo_public",
+            "given": True,
+            "method": "paper",
+            "guardian_id": gid,
+            "paper_kept_at": "Office file C-12",
+        },
     )
     assert staff.json()["current"]["photo_public"] is True

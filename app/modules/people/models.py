@@ -45,6 +45,13 @@ class Student(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     custom: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
     left_on: Mapped[date | None] = mapped_column(default=None)
     leaving_reason: Mapped[str | None] = mapped_column(String(200), default=None)
+    # A legal hold (a court case, a police or board inquiry) stops any deletion of the
+    # pupil's data while it stands.
+    legal_hold_reason: Mapped[str | None] = mapped_column(String(300), default=None)
+    legal_hold_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    legal_hold_at: Mapped[datetime | None] = mapped_column(default=None)
+    # Set when a family's deletion request was carried out (see retention.py).
+    erased_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class Enrolment(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
@@ -100,6 +107,7 @@ class Guardian(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):
     education_level: Mapped[str | None] = mapped_column(String(24), default=None)
     income_band: Mapped[str | None] = mapped_column(String(24), default=None)
     address: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+    erased_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class StudentGuardian(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
@@ -135,18 +143,22 @@ class PersonDocument(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
 
 
 class ConsentRecord(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
-    """Append-only: each change is a new row, so the history stays."""
+    """Append-only: each change is a new row, so the history stays. A database trigger
+    refuses updates and deletes; a deletion request may only clear the note and the proof."""
 
     __tablename__ = "consent_record"
 
-    student_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("student.id", ondelete="CASCADE"), index=True
-    )
+    student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("student.id"), index=True)
     guardian_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("guardian.id"), default=None)
     purpose: Mapped[str] = mapped_column(String(24))
     given: Mapped[bool]
     method: Mapped[str] = mapped_column(String(12))  # paper, app, in_person
     note: Mapped[str | None] = mapped_column(String(300), default=None)
+    # Paper consent needs proof: a scan of the signed form, or where the form is kept.
+    proof_document_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("person_document.id"), default=None
+    )
+    paper_kept_at: Mapped[str | None] = mapped_column(String(200), default=None)
 
 
 class StaffProfile(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):
@@ -219,6 +231,10 @@ class DataRequest(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     decided_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
     decided_at: Mapped[datetime | None] = mapped_column(default=None)
     copy_file_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    # A deletion request: the plan one person made, which a second person approves.
+    erasure_plan: Mapped[dict[str, Any] | None] = mapped_column(default=None)
+    planned_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    planned_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class GuardianMatchFlag(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):

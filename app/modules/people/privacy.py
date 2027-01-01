@@ -4,9 +4,10 @@ file.
 A family (a linked guardian, or the pupil themselves) can ask for a copy of what the school
 holds on the child, a correction, or deletion. Each request gets a due date from the
 school's settings, and staff with people.privacy.manage answer it. A copy is built by the
-system as a JSON file the family downloads; a correction or deletion is done by staff in
-the normal screens and recorded here with what was done, since records such as fees,
-results and transfer certificates must be kept."""
+system as a JSON file the family downloads; a correction is done by staff in the normal
+screens and recorded here with what was done. A deletion is done by the system: one person
+makes the plan (retention.py says what goes and what the law makes the school keep), a
+second person approves it, and the erasure runs."""
 
 import json
 import uuid
@@ -37,8 +38,8 @@ KINDS = ("copy", "correction", "erasure")
 OPEN_PER_KIND = 1  # one open request of each kind per child and account at a time
 
 
-def request_out(r: DataRequest, name: str | None = None) -> dict[str, Any]:
-    return {
+def request_out(r: DataRequest, name: str | None = None, staff: bool = False) -> dict[str, Any]:
+    out: dict[str, Any] = {
         "id": str(r.id),
         "student_id": str(r.student_id),
         "student": name,
@@ -51,6 +52,134 @@ def request_out(r: DataRequest, name: str | None = None) -> dict[str, Any]:
         "decided_at": r.decided_at.isoformat() if r.decided_at else None,
         "has_copy": r.copy_file_id is not None,
         "created_at": r.created_at.isoformat() if r.created_at else None,
+    }
+    if staff:  # the deletion plan is the school's working, not shown to the family
+        out.update(
+            plan=r.erasure_plan,
+            planned_by=str(r.planned_by) if r.planned_by else None,
+            planned_at=r.planned_at.isoformat() if r.planned_at else None,
+        )
+    return out
+
+
+# Deletion: plan, second person's approval, erasure --------------------------------------
+
+
+async def plan_erasure(
+    db: AsyncSession, r: DataRequest, student: Student, actor_id: uuid.UUID
+) -> DataRequest:
+    """Works out what goes and what stays. Making it again replaces the last plan, and
+    whoever makes it can't be the one who approves it."""
+    from app.modules.people import retention
+
+    if r.kind != "erasure" or r.status != "open":
+        raise Conflict("Only an open deletion request gets a plan", code="people.data_request_kind")
+    plan = await retention.build_plan(db, student)
+    r.erasure_plan, r.planned_by, r.planned_at = plan, actor_id, datetime.now(UTC)
+    r.updated_by = actor_id
+    await db.flush()
+    await audit(
+        db,
+        "people.data_request.erasure_planned",
+        target_type="student",
+        target_id=student.id,
+        changes={
+            "request_id": str(r.id),
+            "fingerprint": plan["fingerprint"],
+            "blockers": [b["code"] for b in plan["blockers"]],
+        },
+    )
+    return r
+
+
+async def approve_erasure(
+    db: AsyncSession,
+    r: DataRequest,
+    student: Student,
+    fingerprint: str,
+    response: str,
+    actor_id: uuid.UUID,
+) -> DataRequest:
+    """The second person's approval. The plan is worked out again: it must still match what
+    they read, and nothing may stand in the way now."""
+    from app.modules.people import retention
+
+    if r.kind != "erasure" or r.status != "open":
+        raise Conflict("This request is already answered", code="people.data_request_closed")
+    if not r.erasure_plan or r.planned_by is None:
+        raise Conflict("Make the plan first", code="people.erasure_no_plan")
+    if r.planned_by == actor_id:
+        raise Conflict(
+            "A second person approves the plan, not the one who made it",
+            code="people.erasure_same_person",
+        )
+    if not response.strip():
+        raise ValidationFailed("Write what the family is told", code="people.data_request_reply")
+    now = await retention.build_plan(db, student)
+    if now["blockers"]:
+        raise Conflict(
+            "The erasure can't run now",
+            code="people.erasure_blocked",
+            details={"blockers": now["blockers"]},
+        )
+    if fingerprint != r.erasure_plan.get("fingerprint") or now["fingerprint"] != fingerprint:
+        raise Conflict(
+            "The pupil's records changed since the plan was made. Make the plan again.",
+            code="people.erasure_plan_changed",
+        )
+    done = await retention.erase(db, student, actor_id)
+    r.status, r.response = "done", response.strip()
+    r.decided_by, r.decided_at, r.updated_by = actor_id, datetime.now(UTC), actor_id
+    r.erasure_plan = {**r.erasure_plan, "done": done}
+    await db.flush()
+    await audit(
+        db,
+        "people.data_request.erased",
+        target_type="student",
+        target_id=student.id,
+        changes={
+            "request_id": str(r.id),
+            "planned_by": str(r.planned_by),
+            "approved_by": str(actor_id),
+            "fingerprint": fingerprint,
+            "done": done,
+        },
+    )
+    return r
+
+
+async def set_legal_hold(
+    db: AsyncSession, student: Student, reason: str | None, actor_id: uuid.UUID
+) -> Student:
+    """Place a hold with a reason, or lift it with None. While it stands nothing is erased."""
+    if reason is not None and not reason.strip():
+        raise ValidationFailed("Say why the hold is placed", code="people.legal_hold_reason")
+    before = student.legal_hold_reason
+    if reason is None and before is None:
+        return student
+    student.legal_hold_reason = reason.strip() if reason else None
+    student.legal_hold_by = actor_id if reason else None
+    student.legal_hold_at = datetime.now(UTC) if reason else None
+    student.updated_by = actor_id
+    await db.flush()
+    await audit(
+        db,
+        "people.student.legal_hold_" + ("placed" if reason else "lifted"),
+        target_type="student",
+        target_id=student.id,
+        changes={"reason": student.legal_hold_reason, "before": before},
+    )
+    return student
+
+
+def hold_out(s: Student, name: str) -> dict[str, Any]:
+    return {
+        "student_id": str(s.id),
+        "name": name,
+        "admission_number": s.admission_number,
+        "reason": s.legal_hold_reason,
+        "placed_by": str(s.legal_hold_by) if s.legal_hold_by else None,
+        "placed_at": s.legal_hold_at.isoformat() if s.legal_hold_at else None,
     }
 
 
@@ -114,6 +243,11 @@ async def decide(
         raise ValidationFailed("Write what was done, or why not", code="people.data_request_reply")
     if r.kind == "copy" and status == "done" and r.copy_file_id is None:
         raise Conflict("Prepare the copy first", code="people.data_request_no_copy")
+    if r.kind == "erasure" and status == "done":
+        raise Conflict(
+            "A deletion is done by making the plan and having a second person approve it",
+            code="people.erasure_needs_plan",
+        )
     r.status, r.response = status, response.strip()
     r.decided_by, r.decided_at, r.updated_by = actor_id, datetime.now(UTC), actor_id
     await db.flush()
@@ -253,7 +387,7 @@ async def consent_table(
         )
     ).all()
     ids = [s.id for s, _, _ in rows]
-    latest: dict[uuid.UUID, dict[str, bool]] = {i: {} for i in ids}
+    latest: dict[uuid.UUID, dict[str, ConsentRecord]] = {i: {} for i in ids}
     if ids:
         for c in (
             await db.execute(
@@ -262,17 +396,26 @@ async def consent_table(
                 .order_by(ConsentRecord.created_at, ConsentRecord.id)
             )
         ).scalars():
-            latest[c.student_id][c.purpose] = c.given
-    return [
-        {
-            "student_id": str(s.id),
-            "name": full_name(p),
-            "admission_number": s.admission_number,
-            "section_id": str(e.section_id),
-            "consents": {k: latest[s.id].get(k) for k in documents.PURPOSES},
-        }
-        for s, p, e in rows
-    ]
+            latest[c.student_id][c.purpose] = c
+    out = []
+    for s, p, e in rows:
+        mine = latest[s.id]
+        out.append(
+            {
+                "student_id": str(s.id),
+                "name": full_name(p),
+                "admission_number": s.admission_number,
+                "section_id": str(e.section_id),
+                "consents": {k: mine[k].given if k in mine else None for k in documents.PURPOSES},
+                # How each latest answer was given; a paper form shows its scan or where it
+                # is kept, and "missing" for an old paper answer recorded without either.
+                "proof": {
+                    k: documents.proof_out(mine[k]) if k in mine else None
+                    for k in documents.PURPOSES
+                },
+            }
+        )
+    return out
 
 
 # APAAR ----------------------------------------------------------------------------------

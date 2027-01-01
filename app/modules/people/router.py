@@ -104,9 +104,11 @@ async def _detail(db: TenantDB, actor: Actor, student: Student) -> dict[str, Any
             "people.student.read_health",
             "people.student.read_social",
             "people.student.read_identity",
+            "people.student.read_ids",
         )
     }
     data = redact(out, lambda c: allowed.get(c, False), lambda name, meta: reads.append(meta.tag))
+    reads = [t for t in reads if t != "gov_id"]  # shown by role, not a sensitive read
     if reads:
         await audit(
             db,
@@ -865,9 +867,70 @@ async def add_consent(
     if guardian_id is not None:
         await guardians.get_link(db, student.id, guardian_id)
     await documents.record_consent(
-        db, student, guardian_id, body.purpose, body.given, body.method, body.note, actor.account_id
+        db,
+        student,
+        guardian_id,
+        body.purpose,
+        body.given,
+        body.method,
+        body.note,
+        actor.account_id,
+        proof_document_id=body.proof_document_id,
+        paper_kept_at=body.paper_kept_at,
     )
     return await documents.consents(db, student.id)
+
+
+@router.post("/students/{student_id}/consents/proof", status_code=201, dependencies=[require(G_W)])
+async def upload_consent_proof(
+    student_id: uuid.UUID,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    name: str | None = Query(default=None, max_length=200),
+) -> dict[str, Any]:
+    """A scan or photo of a signed paper consent form (the raw request body: PDF, JPEG, PNG
+    or WebP). Pass the returned id as proof_document_id when recording the consent."""
+    not_during_support(actor)
+    student = await visibility.get_visible(db, actor, S_R, student_id)
+    await visibility.require_school(actor, G_W, student.school_id)
+    data = await _read_body(request)
+    row = await documents.upload(
+        db,
+        actor.org_id,
+        student.school_id,
+        "student",
+        student.id,
+        "consent_form",
+        data,
+        name,
+        actor.account_id,
+    )
+    return documents.document_out(row)
+
+
+@router.get("/consents/proof/{document_id}/link", dependencies=[require(G_R)])
+async def consent_proof_link(
+    document_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """A short-lived link to a consent form's scan, for staff who see the consent overview."""
+    row = await documents.get(db, document_id)
+    if row.kind != "consent_form" or row.subject_type != "student":
+        raise NotFound(code="record.not_found")
+    student = await visibility.get_visible(db, actor, S_R, row.subject_id)
+    await visibility.require_school(actor, G_R, student.school_id)
+    token = storage.link_token(actor.org_id, row.file_id, actor.account_id)
+    await audit(
+        db,
+        "people.document.link",
+        target_type="student",
+        target_id=student.id,
+        changes={"document_id": str(row.id)},
+    )
+    return {
+        "url": f"/api/v1/files/download?t={token}",
+        "expires_in": get_settings().file_link_seconds,
+    }
 
 
 # Staff --------------------------------------------------------------------------------
@@ -1353,7 +1416,11 @@ async def list_data_requests(
     if status:
         stmt = stmt.where(DataRequest.status == status)
     rows = await db.execute(stmt.order_by(DataRequest.status != "open", DataRequest.due_on))
-    return {"items": [privacy.request_out(r, students.full_name(p)) for r, p in rows.all()[:500]]}
+    return {
+        "items": [
+            privacy.request_out(r, students.full_name(p), staff=True) for r, p in rows.all()[:500]
+        ]
+    }
 
 
 async def _request(db: TenantDB, actor: Actor, request_id: uuid.UUID) -> DataRequest:
@@ -1373,7 +1440,7 @@ async def make_data_copy(
     student = await db.get(Student, r.student_id)
     assert student is not None
     await privacy.prepare_copy(db, r, student, actor.account_id)
-    return privacy.request_out(r)
+    return privacy.request_out(r, staff=True)
 
 
 class DataAnswerIn(BaseModel):
@@ -1388,4 +1455,84 @@ async def answer_data_request(
     not_during_support(actor)
     r = await _request(db, actor, request_id)
     await privacy.decide(db, r, body.status, body.response, actor.account_id)
-    return privacy.request_out(r)
+    return privacy.request_out(r, staff=True)
+
+
+@router.post("/data-requests/{request_id}/erasure-plan", dependencies=[require(PRIV)])
+async def plan_erasure(request_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    """What a deletion request would erase, what the school must keep and why, and what
+    stops it now. A second person approves it."""
+    not_during_support(actor)
+    r = await _request(db, actor, request_id)
+    student = await db.get(Student, r.student_id)
+    assert student is not None
+    await privacy.plan_erasure(db, r, student, actor.account_id)
+    return privacy.request_out(r, staff=True)
+
+
+class ErasureApproveIn(BaseModel):
+    fingerprint: str = Field(min_length=64, max_length=64)
+    response: str = Field(min_length=3, max_length=1000)
+
+
+@router.post("/data-requests/{request_id}/erasure-approve", dependencies=[require(PRIV)])
+async def approve_erasure(
+    request_id: uuid.UUID, body: ErasureApproveIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """The second person approves the plan they read, and the erasure runs."""
+    not_during_support(actor)
+    r = await _request(db, actor, request_id)
+    student = await db.get(Student, r.student_id)
+    assert student is not None
+    await privacy.approve_erasure(db, r, student, body.fingerprint, body.response, actor.account_id)
+    return privacy.request_out(r, staff=True)
+
+
+class LegalHoldIn(BaseModel):
+    reason: str = Field(min_length=5, max_length=300)
+
+
+@router.get("/legal-holds", dependencies=[require(PRIV)])
+async def list_legal_holds(
+    actor: CurrentActor, db: TenantDB, school_id: uuid.UUID
+) -> dict[str, Any]:
+    await visibility.require_school(actor, PRIV, school_id)
+    rows = await db.execute(
+        select(Student, Person)
+        .join(Person, Person.id == Student.person_id)
+        .where(Student.school_id == school_id, Student.legal_hold_reason.is_not(None))
+        .order_by(Student.legal_hold_at)
+    )
+    return {"items": [privacy.hold_out(st, students.full_name(p)) for st, p in rows.all()]}
+
+
+async def _hold_student(db: TenantDB, actor: Actor, student_id: uuid.UUID) -> Student:
+    student = await db.get(Student, student_id)
+    if student is None or not actor.scope_for(PRIV).covers_school(student.school_id):
+        raise NotFound(code="record.not_found")
+    return student
+
+
+@router.put("/students/{student_id}/legal-hold", dependencies=[require(PRIV)])
+async def place_legal_hold(
+    student_id: uuid.UUID, body: LegalHoldIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """A legal hold (a court case, a police or board inquiry) stops any deletion."""
+    not_during_support(actor)
+    student = await _hold_student(db, actor, student_id)
+    await privacy.set_legal_hold(db, student, body.reason, actor.account_id)
+    person = await db.get(Person, student.person_id)
+    assert person is not None
+    return privacy.hold_out(student, students.full_name(person))
+
+
+@router.delete("/students/{student_id}/legal-hold", dependencies=[require(PRIV)])
+async def lift_legal_hold(
+    student_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    student = await _hold_student(db, actor, student_id)
+    await privacy.set_legal_hold(db, student, None, actor.account_id)
+    person = await db.get(Person, student.person_id)
+    assert person is not None
+    return privacy.hold_out(student, students.full_name(person))
