@@ -9,6 +9,7 @@ manifest = ModuleManifest(
     depends_on=("people", "academic", "audit"),
     settings_schema=AttendanceSettings,
     router="app.modules.attendance.router:router",
+    event_handlers="app.modules.attendance.jobs",
     extra_routers=(
         ("app.modules.attendance.me_router:router", "/me"),
         ("app.modules.attendance.device_router:router", "/attendance/iclock"),

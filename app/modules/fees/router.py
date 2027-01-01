@@ -15,6 +15,7 @@ from app.core.http.errors import NotFound, ValidationFailed
 from app.core.http.pagination import page_from_rows, paginate
 from app.core.jobs import service as jobs
 from app.modules.academic.models import AcademicYear
+from app.modules.access import job_actor
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.audit.writer import audit, audit_download
 from app.modules.fees import (
@@ -26,7 +27,6 @@ from app.modules.fees import (
     online,
     payments,
     reconcile,
-    reports,
     structures,
     yearend,
 )
@@ -1066,9 +1066,23 @@ async def run_autopay(
 R_R = "fees.report.read"
 
 
-def _csv(body: str, name: str) -> Response:
+async def _report(
+    db: TenantDB, actor: Actor, response: Response, report: str, p: dict[str, Any], bg: bool
+) -> Any:
+    """The report now, or with background=true from a job (202) the starter downloads."""
+    if bg:
+        school = p.get("school_id") or p.get("school")
+        return await job_actor.start(
+            db,
+            actor,
+            response,
+            fee_jobs.REPORT,
+            {**{k: v for k, v in p.items() if k != "school"}, "report": report},
+            uuid.UUID(str(school)),
+        )
+    data, name, _summary = await fee_jobs.report_file(db, actor, report, p)
     return Response(
-        body.encode("utf-8-sig"),
+        data,
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{name}"'},
     )
@@ -1076,35 +1090,33 @@ def _csv(body: str, name: str) -> Response:
 
 @router.get("/reports/day-book", dependencies=[require(R_R)])
 async def report_day_book(
-    school_id: uuid.UUID, actor: CurrentActor, db: TenantDB, on: date | None = None
-) -> Response:
+    school_id: uuid.UUID,
+    actor: CurrentActor,
+    db: TenantDB,
+    response: Response,
+    on: date | None = None,
+    background: bool = False,
+) -> Any:
     _school(actor, R_R, school_id)
-    day = on or school_today()
-    body, summary = await reports.day_book(db, school_id, day)
-    await audit_download(
-        db, "fees.day_book", fmt="csv", school_id=school_id, details=summary, on=day
-    )
-    return _csv(body, f"day-book-{day.isoformat()}.csv")
+    p = {"school_id": str(school_id), "on": (on or school_today()).isoformat()}
+    return await _report(db, actor, response, "day_book", p, background)
 
 
 @router.get("/reports/collection", dependencies=[require(R_R)])
 async def report_collection(
-    school_id: uuid.UUID, start: date, end: date, actor: CurrentActor, db: TenantDB
-) -> Response:
+    school_id: uuid.UUID,
+    start: date,
+    end: date,
+    actor: CurrentActor,
+    db: TenantDB,
+    response: Response,
+    background: bool = False,
+) -> Any:
     _school(actor, R_R, school_id)
     if end < start or (end - start).days > 400:
         raise ValidationFailed("Pick up to about a year, start first", code="fees.range")
-    body, summary = await reports.collection(db, school_id, start, end)
-    await audit_download(
-        db,
-        "fees.collection",
-        fmt="csv",
-        school_id=school_id,
-        details=summary,
-        start=start,
-        end=end,
-    )
-    return _csv(body, f"collection-{start.isoformat()}-to-{end.isoformat()}.csv")
+    p = {"school_id": str(school_id), "start": start.isoformat(), "end": end.isoformat()}
+    return await _report(db, actor, response, "collection", p, background)
 
 
 @router.get("/reports/defaulters", dependencies=[require(R_R)])
@@ -1112,42 +1124,33 @@ async def report_defaulters(
     school_id: uuid.UUID,
     actor: CurrentActor,
     db: TenantDB,
+    response: Response,
     as_of: date | None = None,
     min_days: int = 0,
-) -> Response:
+    background: bool = False,
+) -> Any:
     _school(actor, R_R, school_id)
-    day = as_of or school_today()
-    with_phone = actor.has("people.guardian.read")
-    body, summary = await reports.defaulters(db, school_id, day, max(min_days, 0), with_phone)
-    await audit_download(
-        db,
-        "fees.defaulters",
-        fmt="csv",
-        school_id=school_id,
-        details={**summary, "with_phone": with_phone},
-        as_of=day,
-        min_days=min_days,
-    )
-    return _csv(body, f"defaulters-{day.isoformat()}.csv")
+    p = {
+        "school_id": str(school_id),
+        "as_of": (as_of or school_today()).isoformat(),
+        "min_days": min_days,
+    }
+    return await _report(db, actor, response, "defaulters", p, background)
 
 
 @router.get("/reports/rte-claim", dependencies=[require(R_R)])
 async def report_rte(
-    year_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
-) -> Response:
+    year_id: uuid.UUID,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    response: Response,
+    background: bool = False,
+) -> Any:
     year = await db.get(AcademicYear, year_id)
     if year is None:
         raise NotFound(code="record.not_found")
     _school(actor, R_R, year.school_id)
     s = await fees_settings(request, db, actor, year.school_id)
-    body, summary = await reports.rte_claim(db, year, s.rte_claim_cap_per_child)
-    await audit_download(
-        db,
-        "fees.rte_claim",
-        fmt="csv",
-        target_type="academic_year",
-        target_id=year.id,
-        school_id=year.school_id,
-        details=summary,
-    )
-    return _csv(body, f"rte-claim-{year.name}.csv")
+    p = {"year_id": str(year.id), "cap": s.rte_claim_cap_per_child, "school": str(year.school_id)}
+    return await _report(db, actor, response, "rte_claim", p, background)

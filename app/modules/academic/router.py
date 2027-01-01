@@ -20,6 +20,7 @@ from app.modules.academic import (
     visibility,
     years,
 )
+from app.modules.academic import jobs as academic_jobs
 from app.modules.academic.models import (
     AcademicTerm,
     AcademicYear,
@@ -306,23 +307,34 @@ async def entry_suggestions(
 
 
 @router.post("/calendar/import", dependencies=[require("academic.calendar.manage")])
-async def import_entries(body: ImportIn, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
-    """All rows or none: with errors nothing is saved, and every bad line is listed."""
+async def import_entries(
+    body: ImportIn,
+    actor: CurrentActor,
+    db: TenantDB,
+    response: Response,
+    background: bool = False,
+) -> dict[str, object]:
+    """All rows or none: with errors nothing is saved, and every bad line is listed. With
+    background=true a job checks or saves the file (202) and answers the same."""
     not_during_support(actor)
     year = await _year(db, actor, body.year_id, "academic.calendar.manage")
-    good, errors = calendar.parse_import(body.csv, year)
-    saved = 0
-    if not errors and not body.dry_run:
-        for values in good:
-            await calendar.add_entry(db, year, values, actor.account_id)
-            saved += 1
-    return {
-        "rows": len(good) + len(errors),
-        "valid": len(good),
-        "errors": errors,
-        "saved": saved,
-        "dry_run": body.dry_run,
-    }
+    if background:
+        from app.core.jobs import files as job_files
+        from app.modules.access import job_actor
+
+        upload = await job_files.keep_upload(
+            db,
+            actor.org_id,
+            year.school_id,
+            body.csv.encode("utf-8"),
+            "calendar-import.csv",
+            actor.account_id,
+        )
+        params = {"year_id": str(year.id), "dry_run": body.dry_run, **upload}
+        return await job_actor.start(
+            db, actor, response, academic_jobs.CALENDAR_IMPORT, params, year.school_id
+        )
+    return await academic_jobs.calendar_import(db, year, body.csv, body.dry_run, actor.account_id)
 
 
 @router.get("/calendar/days", dependencies=[require("academic.calendar.read")])

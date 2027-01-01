@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel
 from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.csvout import to_csv
 from app.core.http.deps import TenantDB
@@ -205,12 +206,11 @@ EXPORT_HEADER = [
 ]
 
 
-@router.get("/events/export", dependencies=[require(READ)])
-async def export_events(
-    actor: CurrentActor, db: TenantDB, f: Search, format: Literal["csv"] = "csv"
-) -> Response:
-    """The rows the same filters find, newest first, as CSV (up to 5,000 rows)."""
-    items, more = await _search(db, actor, f, None, EXPORT_MAX)
+async def events_file(
+    db: AsyncSession, actor: Actor, f: Filters, limit: int
+) -> tuple[bytes, int, bool]:
+    """The rows the filters find, newest first, as CSV, audited as a download."""
+    items, more = await _search(db, actor, f, None, limit)
     rows = [
         [
             i.occurred_at.isoformat(),
@@ -232,13 +232,35 @@ async def export_events(
     await audit_download(
         db,
         "audit.events",
-        fmt=format,
+        fmt="csv",
         rows=len(rows),
         school_id=f.school_id,
         details={"filters": f.used(), "cut_at_limit": more},
     )
+    return to_csv(EXPORT_HEADER, rows).encode("utf-8-sig"), len(rows), more
+
+
+@router.get("/events/export", dependencies=[require(READ)])
+async def export_events(
+    actor: CurrentActor,
+    db: TenantDB,
+    f: Search,
+    response: Response,
+    format: Literal["csv"] = "csv",
+    background: bool = False,
+) -> Any:
+    """The rows the same filters find, newest first, as CSV: up to 5,000 rows here, or up
+    to 50,000 with background=true, where a job makes the file (202)."""
+    if background:
+        from app.modules.access import job_actor
+        from app.modules.audit import jobs as audit_jobs
+
+        _where(actor, f)  # a school outside this person's reach is refused now
+        params = {"filters": f.model_dump(mode="json")}
+        return await job_actor.start(db, actor, response, audit_jobs.EXPORT, params, f.school_id)
+    data, _rows, _more = await events_file(db, actor, f, EXPORT_MAX)
     return Response(
-        to_csv(EXPORT_HEADER, rows).encode("utf-8-sig"),
+        data,
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="audit-log.csv"'},
     )
