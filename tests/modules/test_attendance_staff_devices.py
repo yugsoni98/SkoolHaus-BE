@@ -38,6 +38,10 @@ async def test_punch_machine_builds_staff_days(client: AsyncClient) -> None:
         json={"school_id": str(setup.jaipur), "serial": "CQZ7232460123", "name": "Main gate"},
     )
     assert dev.status_code == 201, dev.text
+    key = dev.json()["key"]
+    assert dev.json()["push_path"] == f"/iclock/k/{key}/"
+    assert dev.json()["has_key"] is True
+    KC = f"{IC}/k/{key}"
     dup = await client.post(
         f"{T}/devices",
         headers=owner,
@@ -55,9 +59,9 @@ async def test_punch_machine_builds_staff_days(client: AsyncClient) -> None:
         json={"school_id": str(setup.jaipur), "pin": "5001", "student_id": kids[0]["id"]},
     )
 
-    unknown = await client.get(f"{IC}/cdata", params={"SN": "NOPE123", "options": "all"})
+    unknown = await client.get(f"{KC}/cdata", params={"SN": "NOPE123", "options": "all"})
     assert unknown.status_code == 404
-    hello = await client.get(f"{IC}/cdata", params={"SN": "CQZ7232460123", "options": "all"})
+    hello = await client.get(f"{KC}/cdata", params={"SN": "CQZ7232460123", "options": "all"})
     assert hello.status_code == 200
     assert hello.text.startswith("GET OPTION FROM: CQZ7232460123\n")
     assert "ATTLOGStamp=0" in hello.text
@@ -74,18 +78,18 @@ async def test_punch_machine_builds_staff_days(client: AsyncClient) -> None:
         ]
     )
     r = await client.post(
-        f"{IC}/cdata",
+        f"{KC}/cdata",
         params={"SN": "CQZ7232460123", "table": "ATTLOG", "Stamp": "9999"},
         content=lines,
     )
     assert r.text == "OK: 5"
     again = await client.post(
-        f"{IC}/cdata", params={"SN": "CQZ7232460123", "table": "ATTLOG"}, content=lines
+        f"{KC}/cdata", params={"SN": "CQZ7232460123", "table": "ATTLOG"}, content=lines
     )
     assert again.text == "OK: 0"
-    assert (await client.get(f"{IC}/getrequest", params={"SN": "CQZ7232460123"})).text == "OK"
+    assert (await client.get(f"{KC}/getrequest", params={"SN": "CQZ7232460123"})).text == "OK"
     assert (
-        "ATTLOGStamp=9999" in (await client.get(f"{IC}/cdata", params={"SN": "CQZ7232460123"})).text
+        "ATTLOGStamp=9999" in (await client.get(f"{KC}/cdata", params={"SN": "CQZ7232460123"})).text
     )
 
     hr = await staff(setup, "hr")
@@ -142,3 +146,50 @@ async def test_staff_leave_and_hr_corrections(client: AsyncClient) -> None:
     assert (
         await client.get(f"{T}/staff/day", headers=teacher, params={"school_id": str(setup.jaipur)})
     ).status_code == 403
+
+
+async def test_serial_alone_is_not_enough(client: AsyncClient) -> None:
+    """The serial is printed on the machine, so a call needs the machine's key or the pinned
+    address. Refused calls are counted on the machine and the first one an hour is audited."""
+    setup, owner, _, _, _, _, _ = await att_school(client, pupils=1)
+    school = str(setup.jaipur)
+    dev = (
+        await client.post(
+            f"{T}/devices",
+            headers=owner,
+            json={"school_id": school, "serial": "FORGE0001", "name": "Staff room"},
+        )
+    ).json()
+    line = f"101\t{last_weekday()} 08:55:10\t0\t1"
+    forged = await client.post(
+        f"{IC}/cdata", params={"SN": "FORGE0001", "table": "ATTLOG"}, content=line
+    )
+    assert forged.status_code == 404
+    wrong = await client.post(
+        f"{IC}/k/not-the-key/cdata", params={"SN": "FORGE0001", "table": "ATTLOG"}, content=line
+    )
+    assert wrong.status_code == 404
+    listed = (await client.get(f"{T}/devices", headers=owner, params={"school_id": school})).json()[
+        "items"
+    ][0]
+    assert (listed["refused_count"], listed["refused_ip"]) == (2, "127.0.0.1")
+    assert "key" not in listed
+    log = (
+        await client.get(
+            "/api/v1/audit/events", headers=owner, params={"action": "attendance.device.refused"}
+        )
+    ).json()
+    assert len(log["items"]) == 1
+
+    # a new key replaces the old one at once
+    fresh = (await client.post(f"{T}/devices/{dev['id']}/key", headers=owner)).json()
+    assert fresh["key"] != dev["key"]
+    assert fresh["refused_count"] == 0
+    old = await client.get(f"{IC}/k/{dev['key']}/cdata", params={"SN": "FORGE0001"})
+    assert old.status_code == 404
+    ok = await client.get(f"{IC}/k/{fresh['key']}/cdata", params={"SN": "FORGE0001"})
+    assert ok.status_code == 200
+
+    # a pinned address lets a machine that can't send a key through
+    await client.patch(f"{T}/devices/{dev['id']}", headers=owner, json={"allowed_ip": "127.0.0.1"})
+    assert (await client.get(f"{IC}/cdata", params={"SN": "FORGE0001"})).status_code == 200

@@ -594,6 +594,9 @@ async def add_device(body: DeviceIn, actor: CurrentActor, db: TenantDB) -> dict[
     ).first()
     if taken:
         raise Conflict("This machine is already registered", code="attendance.device_taken")
+    from app.modules.attendance.device_router import new_key
+
+    key, key_hash = new_key()
     dev = AttendanceDevice(
         id=uuid7(),
         org_id=actor.org_id,
@@ -601,6 +604,7 @@ async def add_device(body: DeviceIn, actor: CurrentActor, db: TenantDB) -> dict[
         serial=body.serial,
         name=body.name,
         allowed_ip=body.allowed_ip,
+        key_hash=key_hash,
         created_by=actor.account_id,
     )
     db.add(dev)
@@ -617,7 +621,12 @@ async def add_device(body: DeviceIn, actor: CurrentActor, db: TenantDB) -> dict[
         school_id=dev.school_id,
         changes={"serial": dev.serial, "name": dev.name, "allowed_ip": dev.allowed_ip},
     )
-    return _device_out(dev)
+    return _device_out(dev) | _key_out(key)
+
+
+def _key_out(key: str) -> dict[str, Any]:
+    """The key is shown this once; only its hash is kept."""
+    return {"key": key, "push_path": f"/iclock/k/{key}/"}
 
 
 def _device_out(d: AttendanceDevice) -> dict[str, Any]:
@@ -627,9 +636,41 @@ def _device_out(d: AttendanceDevice) -> dict[str, Any]:
         "serial": d.serial,
         "name": d.name,
         "allowed_ip": d.allowed_ip,
+        "has_key": bool(d.key_hash),
+        # a machine with neither a key nor a pinned address is never heard
+        "can_be_heard": bool(d.key_hash or d.allowed_ip),
         "active": d.active,
         "last_seen": d.last_seen.isoformat() if d.last_seen else None,
+        "refused_at": d.refused_at.isoformat() if d.refused_at else None,
+        "refused_ip": d.refused_ip,
+        "refused_count": d.refused_count or 0,
     }
+
+
+@router.post("/devices/{device_id}/key", dependencies=[require(DEVICE)])
+async def new_device_key(device_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+    """Make a new key for a machine. The old key stops working at once, so the machine's
+    server path has to be changed to the new one."""
+    from app.modules.attendance.device_router import new_key
+
+    not_during_support(actor)
+    dev = await db.get(AttendanceDevice, device_id)
+    if dev is None:
+        raise NotFound(code="record.not_found")
+    _school(actor, DEVICE, dev.school_id)
+    key, dev.key_hash = new_key()
+    dev.refused_count = 0
+    dev.updated_by = actor.account_id
+    await db.flush()
+    await audit(
+        db,
+        "attendance.device.key_changed",
+        target_type="attendance_device",
+        target_id=dev.id,
+        school_id=dev.school_id,
+        changes={"serial": dev.serial},
+    )
+    return _device_out(dev) | _key_out(key)
 
 
 @router.get("/devices", dependencies=[require(DEVICE)])

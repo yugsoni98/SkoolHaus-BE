@@ -93,6 +93,11 @@ class AttendanceDevice(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     active: Mapped[bool] = mapped_column(default=True)
     last_seen: Mapped[datetime | None] = mapped_column(default=None)
     last_stamp: Mapped[str | None] = mapped_column(String(20), default=None)
+    # sha256 of the machine's own key; the key itself is shown once, when it is made
+    key_hash: Mapped[str | None] = mapped_column(String(64), default=None)
+    refused_at: Mapped[datetime | None] = mapped_column(default=None)
+    refused_ip: Mapped[str | None] = mapped_column(String(45), default=None)
+    refused_count: Mapped[int] = mapped_column(default=0)
 
 
 class DeviceUser(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):

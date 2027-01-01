@@ -86,7 +86,7 @@ async def test_device_users_list_unmatched_pins_and_devices_switch_off(
     )
     day = last_weekday()
     await client.post(
-        f"{T}/iclock/cdata",
+        f"{T}/iclock/k/{dev['key']}/cdata",
         params={"SN": "CQZ7232460999", "table": "ATTLOG"},
         content="\n".join(
             [

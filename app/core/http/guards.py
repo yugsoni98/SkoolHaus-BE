@@ -28,6 +28,8 @@ PUBLIC = frozenset(
         "/api/v1/attendance/iclock/cdata",
         "/api/v1/comms/webhooks/whatsapp/{org_id}",
         "/api/v1/attendance/iclock/getrequest",
+        "/api/v1/attendance/iclock/k/{key}/cdata",
+        "/api/v1/attendance/iclock/k/{key}/getrequest",
     }
 )
 """Routes anyone may call. Each one does its own checks (ticket, cookie, rate limit)."""

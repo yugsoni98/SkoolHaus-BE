@@ -2,15 +2,22 @@
 
 The machine calls GET /iclock/cdata to say hello and get its options, POSTs punch lines to
 /iclock/cdata?table=ATTLOG, and polls /iclock/getrequest for commands. It names itself only
-by serial number, so a machine is heard only if that serial is registered, active and, where
-set, calling from the school's own address. Machines usually call /iclock/ at the server's
-root; the web server maps that path here (see docs/devices.md).
+by serial number, and the serial is printed on the machine, so the serial alone is never
+enough: a registered, active machine is heard only when it calls with its own key in the path
+(/iclock/k/<key>/cdata) or from the address the school pinned for it. A call from a registered
+serial that fails both is refused and counted on the machine, so the school sees it on the
+devices screen, and the first refusal in an hour goes in the school's audit log. Machines
+usually call /iclock/ at the server's root; the web server maps that path here (see
+docs/devices.md).
 
 Each punch line is tab-separated: user id, local time (YYYY-MM-DD HH:MM:SS), state, verify
 mode, then fields that vary by model. Each punch is kept once."""
 
+import hashlib
+import hmac
+import secrets
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request
@@ -23,9 +30,11 @@ from app.core import ratelimit
 from app.core.db.ids import uuid7
 from app.core.db.session import unit_of_work
 from app.core.db.tenant import TenantContext, apply_tenant, tenant_scope
+from app.core.logging import get_logger
 from app.modules.attendance import staffdays
 from app.modules.attendance.models import AttendanceDevice, DevicePunch, DeviceUser
 from app.modules.attendance.settings import AttendanceSettings
+from app.modules.audit.writer import audit
 from app.modules.people.models import StaffProfile
 from app.modules.platform import settings_store
 
@@ -33,13 +42,34 @@ router = APIRouter()
 IST = ZoneInfo("Asia/Kolkata")
 MAX_LINES = 2000
 NO = PlainTextResponse("", status_code=404)
+log = get_logger("attendance.devices")
 
 
-async def _device(db: AsyncSession, serial: str, request: Request) -> AttendanceDevice | None:
+def new_key() -> tuple[str, str]:
+    """A fresh machine key and the hash that is kept."""
+    key = secrets.token_urlsafe(24)
+    return key, hash_key(key)
+
+
+def hash_key(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def _allowed(dev: AttendanceDevice, key: str | None, client: str | None) -> bool:
+    if key is not None and dev.key_hash and hmac.compare_digest(hash_key(key), dev.key_hash):
+        return True
+    return bool(dev.allowed_ip) and client == dev.allowed_ip
+
+
+async def _device(
+    db: AsyncSession, serial: str, request: Request, key: str | None = None
+) -> AttendanceDevice | None:
+    client = request.client.host if request.client else None
     org = (
         await db.execute(text("SELECT org_id FROM device_route WHERE serial = :s"), {"s": serial})
     ).scalar_one_or_none()
     if org is None:
+        log.warning("device_unknown", serial=serial, ip=client)
         return None
     await apply_tenant(db, org)
     dev = (
@@ -47,10 +77,25 @@ async def _device(db: AsyncSession, serial: str, request: Request) -> Attendance
     ).scalar_one_or_none()
     if dev is None or not dev.active:
         return None
-    client = request.client.host if request.client else None
-    if dev.allowed_ip and client != dev.allowed_ip:
-        return None
-    return dev
+    if _allowed(dev, key, client):
+        return dev
+    now = datetime.now(UTC)
+    first_in_hour = dev.refused_at is None or now - dev.refused_at > timedelta(hours=1)
+    dev.refused_at, dev.refused_ip = now, (client or "")[:45] or None
+    dev.refused_count = (dev.refused_count or 0) + 1
+    log.warning("device_refused", serial=serial, ip=client, with_key=key is not None)
+    if first_in_hour:
+        with tenant_scope(TenantContext(org_id=dev.org_id)):
+            await audit(
+                db,
+                "attendance.device.refused",
+                org_id=dev.org_id,
+                target_type="attendance_device",
+                target_id=dev.id,
+                school_id=dev.school_id,
+                changes={"ip": dev.refused_ip, "with_key": key is not None},
+            )
+    return None
 
 
 def _parse(line: str) -> tuple[str, datetime, str | None, str | None] | None:
@@ -68,12 +113,21 @@ def _parse(line: str) -> tuple[str, datetime, str | None, str | None] | None:
 
 @router.get("/cdata")
 async def hello(request: Request, SN: str = "") -> PlainTextResponse:
+    return await _hello(request, SN, None)
+
+
+@router.get("/k/{key}/cdata")
+async def hello_with_key(request: Request, key: str, SN: str = "") -> PlainTextResponse:
+    return await _hello(request, SN, key)
+
+
+async def _hello(request: Request, SN: str, key: str | None) -> PlainTextResponse:
     serial = SN.strip()[:40]
     if not serial:
         return NO
     await ratelimit.hit(f"rl:device:{serial}", 120, 60)
     async with unit_of_work() as db:
-        dev = await _device(db, serial, request)
+        dev = await _device(db, serial, request, key)
         if dev is None:
             return NO
         dev.last_seen = datetime.now(UTC)
@@ -102,6 +156,23 @@ async def upload(
     table: str = "",
     Stamp: str = "",
 ) -> PlainTextResponse:
+    return await _upload(request, SN, table, Stamp, None)
+
+
+@router.post("/k/{key}/cdata")
+async def upload_with_key(
+    request: Request,
+    key: str,
+    SN: str = "",
+    table: str = "",
+    Stamp: str = "",
+) -> PlainTextResponse:
+    return await _upload(request, SN, table, Stamp, key)
+
+
+async def _upload(
+    request: Request, SN: str, table: str, Stamp: str, key: str | None
+) -> PlainTextResponse:
     serial = SN.strip()[:40]
     if not serial:
         return NO
@@ -109,7 +180,7 @@ async def upload(
     raw = (await request.body())[: 512 * 1024].decode("utf-8", "replace")
     registry = request.app.state.registry
     async with unit_of_work() as db:
-        dev = await _device(db, serial, request)
+        dev = await _device(db, serial, request, key)
         if dev is None:
             return NO
         dev.last_seen = datetime.now(UTC)
@@ -170,9 +241,18 @@ async def upload(
 
 @router.get("/getrequest")
 async def commands(request: Request, SN: str = "") -> PlainTextResponse:
+    return await _commands(request, SN, None)
+
+
+@router.get("/k/{key}/getrequest")
+async def commands_with_key(request: Request, key: str, SN: str = "") -> PlainTextResponse:
+    return await _commands(request, SN, key)
+
+
+async def _commands(request: Request, SN: str, key: str | None) -> PlainTextResponse:
     serial = SN.strip()[:40]
     async with unit_of_work() as db:
-        dev = await _device(db, serial, request) if serial else None
+        dev = await _device(db, serial, request, key) if serial else None
         if dev is None:
             return NO
         dev.last_seen = datetime.now(UTC)
