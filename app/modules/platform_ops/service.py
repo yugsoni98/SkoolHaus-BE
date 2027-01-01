@@ -2,7 +2,9 @@
 
 Operators sign in with password and authenticator, always. They see inside a school only by
 starting an impersonation: a session for one account, 15 to 60 minutes, no refresh token,
-with a written reason, recorded in that organisation's own audit log.
+with a written reason, recorded in that organisation's own audit log. Support sessions are
+read-only and never show sensitive details; only an "admin" operator may open one with
+write access, giving a reason for it. An owner's account needs a second operator's approval.
 """
 
 import ipaddress
@@ -38,6 +40,7 @@ from app.modules.platform_ops.models import PlatformOperator
 OPS_AUDIENCE = "skoolhaus-ops"
 LOGIN_FAILED = "Those details don't match"
 WINDOW_15M = 15 * 60
+OPERATOR_ROLES = ("support", "admin")
 
 
 @dataclass(frozen=True)
@@ -110,9 +113,12 @@ async def _check_code(db: AsyncSession, op: PlatformOperator, code: str) -> bool
 
 
 async def create_operator(
-    db: AsyncSession, email: str, name: str, password: str
+    db: AsyncSession, email: str, name: str, password: str, role: str = "support"
 ) -> tuple[PlatformOperator, str]:
-    """Returns the operator and its authenticator secret, shown once."""
+    """Returns the operator and its authenticator secret, shown once. Operators are
+    "support" (read-only support sessions) unless made "admin"."""
+    if role not in OPERATOR_ROLES:
+        raise ValidationFailed("Operator role must be support or admin", code="ops.role_invalid")
     email = normalise_email(email)
     check_password_rules(password, identifiers=(email,))
     secret = totp.new_secret()
@@ -122,6 +128,7 @@ async def create_operator(
         name=name,
         password_hash=hash_password(password),
         totp_secret=totp.encrypt_secret(secret),
+        role=role,
     )
     db.add(op)
     await db.flush()
@@ -172,48 +179,95 @@ class ImpersonationRequest:
     minutes: int
     second_operator_email: str | None = None
     second_operator_code: str | None = None
+    write: bool = False  # admin operators only, with a reason of its own
+    write_reason: str | None = None
+
+
+async def _second_operator(
+    db: AsyncSession, op: PlatformOperator, req: ImpersonationRequest, refused: Forbidden
+) -> PlatformOperator:
+    """Break-glass: another active operator approves with their own authenticator code."""
+    if not (req.second_operator_email and req.second_operator_code):
+        raise refused
+    await apply_tenant(db, None)
+    second = (
+        await db.execute(
+            select(PlatformOperator).where(
+                PlatformOperator.email == normalise_email(req.second_operator_email)
+            )
+        )
+    ).scalar_one_or_none()
+    if (
+        second is None
+        or second.id == op.id
+        or second.status != "active"
+        or not await _check_code(db, second, req.second_operator_code)
+    ):
+        raise Forbidden("A second operator must approve", code="ops.second_operator_invalid")
+    await apply_tenant(db, req.org_id)
+    return second
 
 
 async def start_impersonation(
     db: AsyncSession, op: PlatformOperator, req: ImpersonationRequest, client: ClientInfo
 ) -> IssuedTokens:
+    """Support sessions look but don't change anything, unless an admin operator asks for
+    write access with its own reason. Seeing an organisation owner's account, or any
+    account where the organisation has switched support off, needs a second operator."""
+    from app.modules.access.permissions import compute
+    from app.modules.access.templates import OWNER
+
     if len(req.reason.strip()) < 20:
         raise ValidationFailed("Give a reason of at least 20 characters", code="ops.reason_short")
     if not 15 <= req.minutes <= 60:
         raise ValidationFailed("Choose 15 to 60 minutes", code="ops.length_invalid")
-    second: PlatformOperator | None = None
+    if req.write:
+        if op.role != "admin":
+            raise Forbidden(
+                "Only a SkoolHaus admin operator can change things in a school",
+                code="ops.write_needs_admin",
+            )
+        if len((req.write_reason or "").strip()) < 20:
+            raise ValidationFailed(
+                "Say in at least 20 characters what you need to change",
+                code="ops.write_reason_short",
+            )
     await apply_tenant(db, req.org_id)
     org = await db.get(Organisation, req.org_id)
     if org is None:
         raise NotFound(code="platform.organisation_not_found")
-    if not org.allow_support_access:
-        # Break-glass: the organisation switched support off, so a second operator must
-        # approve with their own authenticator code.
-        if not (req.second_operator_email and req.second_operator_code):
-            raise Forbidden(
-                "This organisation has switched off support access", code="ops.support_access_off"
-            )
-        await apply_tenant(db, None)
-        second = (
-            await db.execute(
-                select(PlatformOperator).where(
-                    PlatformOperator.email == normalise_email(req.second_operator_email)
-                )
-            )
-        ).scalar_one_or_none()
-        if (
-            second is None
-            or second.id == op.id
-            or second.status != "active"
-            or not await _check_code(db, second, req.second_operator_code)
-        ):
-            raise Forbidden("A second operator must approve", code="ops.second_operator_invalid")
-        await apply_tenant(db, req.org_id)
     account = await db.get(UserAccount, req.account_id)
     if account is None or account.status != "active":
         raise NotFound(code="identity.account_not_found")
+    second: PlatformOperator | None = None
+    if not org.allow_support_access:
+        # The organisation switched support off.
+        second = await _second_operator(
+            db,
+            op,
+            req,
+            Forbidden(
+                "This organisation has switched off support access", code="ops.support_access_off"
+            ),
+        )
+    elif OWNER in (await compute(db, account.id)).templates:
+        second = await _second_operator(
+            db,
+            op,
+            req,
+            Forbidden(
+                "Supporting an organisation owner needs a second operator's approval",
+                code="ops.owner_needs_second_operator",
+            ),
+        )
     tokens = await start_session(
-        db, account, client, impersonated_by=op.id, minutes=req.minutes, note=req.reason.strip()
+        db,
+        account,
+        client,
+        impersonated_by=op.id,
+        minutes=req.minutes,
+        note=req.reason.strip(),
+        support_write=req.write,
     )
     await audit(
         db,
@@ -229,6 +283,9 @@ async def start_impersonation(
             "minutes": req.minutes,
             "reason": req.reason.strip(),
             "operator": op.email,
+            "operator_role": op.role,
+            "write": req.write,
+            "write_reason": (req.write_reason or "").strip() or None,
             "break_glass_approver": second.email if second else None,
         },
     )

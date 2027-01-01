@@ -10,7 +10,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.redis import get_redis
-from app.modules.access.models import Role, RoleAssignment, RolePermission
+from app.modules.access.models import Permission, Role, RoleAssignment, RolePermission
 from app.modules.identity.models import UserAccount
 
 CACHE_TTL = 3600
@@ -175,6 +175,14 @@ async def compute(session: AsyncSession, account_id: uuid.UUID) -> Effective:
             scope = section_scope(taught, school_ids or [])
         codes[code] = codes[code].merge(scope) if code in codes else scope
     return Effective(codes, frozenset(templates))
+
+
+async def without_sensitive(session: AsyncSession, eff: Effective) -> Effective:
+    """What a support session sees: the account's permissions less the sensitive ones
+    (full Aadhaar, health details, refunds, gateway keys and the like)."""
+    rows = await session.execute(select(Permission.code).where(Permission.sensitive.is_(True)))
+    drop = set(rows.scalars())
+    return Effective({c: s for c, s in eff.codes.items() if c not in drop}, eff.templates)
 
 
 async def effective(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> Effective:

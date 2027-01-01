@@ -1,6 +1,22 @@
 """/api/v1/platform-ops: the SkoolHaus team's sign-in, support sessions and console for
 onboarding, schools, modules, pausing and offboarding. School tokens never work here, and
-operator tokens never work on school routes (different audience)."""
+operator tokens never work on school routes (different audience).
+
+Support sessions (POST /impersonations, ended with DELETE /impersonations/{session_id}):
+- Body: org_id, account_id, reason (20+ characters), minutes (15 to 60), and optionally
+  second_operator_email + second_operator_code, write + write_reason.
+- The session is read-only: anything but GET, HEAD and OPTIONS is refused with 403
+  auth.support_read_only, and sensitive permissions (full Aadhaar, health, refunds,
+  gateway keys) are left out. Passwords, MFA and roles can't be changed in any session.
+- write: true opens a session that may change things. Only operators with the "admin"
+  role may ask (403 ops.write_needs_admin), with a write_reason of 20+ characters
+  (422 ops.write_reason_short).
+- An organisation owner's account, or any account when the organisation has switched
+  support off, needs a second active operator to approve with their authenticator code
+  (403 ops.owner_needs_second_operator or ops.support_access_off; a wrong or own
+  approval is 403 ops.second_operator_invalid).
+- Operators are made with `python -m app.cli create-operator --role support|admin`.
+"""
 
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -54,12 +70,15 @@ class ImpersonationIn(BaseModel):
     minutes: int = Field(ge=15, le=60)
     second_operator_email: str | None = Field(default=None, max_length=254)
     second_operator_code: str | None = Field(default=None, min_length=6, max_length=6)
+    write: bool = False
+    write_reason: str | None = Field(default=None, max_length=500)
 
 
 class ImpersonationOut(BaseModel):
     session_id: uuid.UUID
     access_token: str
     expires_at: datetime
+    write: bool = False
 
 
 class OkOut(BaseModel):
@@ -94,6 +113,8 @@ async def start(body: ImpersonationIn, claims: Operator, request: Request) -> Im
                 body.minutes,
                 body.second_operator_email,
                 body.second_operator_code,
+                body.write,
+                body.write_reason,
             ),
             client_info(request),
         )
@@ -101,6 +122,7 @@ async def start(body: ImpersonationIn, claims: Operator, request: Request) -> Im
         session_id=tokens.session_id,
         access_token=tokens.access_token,
         expires_at=datetime.now(UTC) + timedelta(minutes=body.minutes),
+        write=body.write,
     )
 
 
@@ -119,7 +141,7 @@ async def end(session_id: uuid.UUID, org_id: uuid.UUID, claims: Operator) -> OkO
 async def me(claims: Operator) -> dict[str, Any]:
     async with unit_of_work() as db:
         op = await _operator(db, claims)
-        return {"id": str(op.id), "email": op.email, "name": op.name}
+        return {"id": str(op.id), "email": op.email, "name": op.name, "role": op.role}
 
 
 @router.get("/organisations")

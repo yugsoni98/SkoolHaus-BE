@@ -79,6 +79,7 @@ async def _access(session: AsyncSession, account: UserAccount, sess: AuthSession
         kind=account.kind,
         perm_version=account.perm_version,
         impersonated_by=sess.impersonated_by,
+        support_write=sess.support_write,
         expires_at=sess.absolute_expires_at,
         # A support session has passed the operator's own authenticator check.
         mfa_setup_only=False if sess.impersonated_by else await _mfa_setup_only(session, account),
@@ -111,6 +112,7 @@ async def start_session(
     impersonated_by: uuid.UUID | None = None,
     minutes: int | None = None,
     note: str | None = None,
+    support_write: bool = False,
 ) -> IssuedTokens:
     await org_open(session, account.org_id, support=impersonated_by is not None)
     now = datetime.now(UTC)
@@ -136,6 +138,7 @@ async def start_session(
         idle_expires_at=now + idle,
         absolute_expires_at=now + absolute,
         impersonated_by=impersonated_by,
+        support_write=impersonated_by is not None and support_write,
         note=note,
     )
     session.add(sess)
@@ -160,6 +163,7 @@ async def start_session(
             "platform": client.platform,
             "minutes": minutes,
             "reason": note,
+            "write": sess.support_write,
         }
         if impersonated_by
         else {"platform": client.platform},

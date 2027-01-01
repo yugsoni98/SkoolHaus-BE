@@ -67,6 +67,8 @@ async def _load_actor(request: Request) -> Actor:
     async with unit_of_work() as db:
         await apply_tenant(db, claims.org_id)
         eff = await permissions.effective(db, claims.org_id, claims.account_id)
+        if claims.impersonated_by is not None:
+            eff = await permissions.without_sensitive(db, eff)
     school_raw = request.headers.get("x-school-id")
     school_id = None
     if school_raw:
