@@ -73,8 +73,8 @@ def upgrade() -> None:
     )
     op.execute("REVOKE UPDATE, DELETE ON platform_ops_event FROM PUBLIC")
     op.execute(
-        "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'classhive_app') THEN "
-        "REVOKE UPDATE, DELETE, TRUNCATE ON platform_ops_event FROM classhive_app; END IF; END $$"
+        "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'skoolhaus_app') THEN "
+        "REVOKE UPDATE, DELETE, TRUNCATE ON platform_ops_event FROM skoolhaus_app; END IF; END $$"
     )
     codes = ", ".join(f"'{c}'" for c in RETIRED)
     with _all_tenants("role_permission"):

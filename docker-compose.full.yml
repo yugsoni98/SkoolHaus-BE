@@ -12,8 +12,8 @@
 
 x-api-env: &api-env
   APP_ENV: ${APP_ENV:-local}
-  DATABASE_URL: postgresql+asyncpg://classhive_app:classhive_app@postgres:5432/classhive
-  DATABASE_MIGRATION_URL: postgresql+psycopg://classhive_owner:classhive_owner@postgres:5432/classhive
+  DATABASE_URL: postgresql+asyncpg://skoolhaus_app:skoolhaus_app@postgres:5432/skoolhaus
+  DATABASE_MIGRATION_URL: postgresql+psycopg://skoolhaus_owner:skoolhaus_owner@postgres:5432/skoolhaus
   REDIS_URL: redis://redis:6379/0
   CELERY_BROKER_URL: redis://redis:6379/1
   SECRET_KEY: ${SECRET_KEY:-local-dev-only-secret-key-change-me-0000000000000000}
@@ -28,16 +28,32 @@ services:
   postgres:
     image: postgres:17
     environment:
-      POSTGRES_DB: classhive
+      POSTGRES_DB: skoolhaus
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro
+    # Over TCP, not the socket: on a first start the setup server answers on the socket
+    # before the real one listens, and migrations would start too early.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d classhive"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d skoolhaus"]
       interval: 5s
+      start_period: 10s
       retries: 20
+
+  # A database made before the rename to SkoolHaus gets the new names here, keeping every
+  # row. Does nothing on later starts or on a new database.
+  rename-old-names:
+    image: postgres:17
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes: ["./docker/rename-old-names.sql:/rename-old-names.sql:ro"]
+    command: ["psql", "-d", "postgres", "-q", "-f", "/rename-old-names.sql"]
+    depends_on:
+      postgres: { condition: service_healthy }
 
   redis:
     image: redis:7
@@ -52,7 +68,7 @@ services:
     environment: *api-env
     command: ["alembic", "upgrade", "head"]
     depends_on:
-      postgres: { condition: service_healthy }
+      rename-old-names: { condition: service_completed_successfully }
 
   api:
     image: skoolhaus-api:local
@@ -96,7 +112,7 @@ services:
       PGHOST: postgres
       PGUSER: postgres
       PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      PGDATABASE: classhive
+      PGDATABASE: skoolhaus
       TZ: ${BACKUP_TZ:-Asia/Kolkata}
       BACKUP_AT: ${BACKUP_AT:-02:00}
       BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
@@ -113,7 +129,7 @@ services:
       - backups:/backups
       - appdata:/srv/data:ro
     depends_on:
-      postgres: { condition: service_healthy }
+      rename-old-names: { condition: service_completed_successfully }
 
   web:
     build: { context: "${WEB_DIR:-../SkoolHaus-FE}" }

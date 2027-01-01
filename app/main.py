@@ -72,7 +72,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "X-Request-Id",
             "X-School-Id",
             "X-SkoolHaus-Client",
-            "X-ClassHive-Client",
             "If-None-Match",
         ],
         expose_headers=["X-Request-Id", "ETag", "Content-Disposition"],

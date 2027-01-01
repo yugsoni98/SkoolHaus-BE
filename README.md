@@ -1,7 +1,7 @@
-# EduCore: SkoolHaus backend (formerly ClassHive)
+# SkoolHaus backend
 
 Multi-tenant school ERP API for Indian schools (FastAPI, PostgreSQL with row-level security, Redis, Celery).
-Design: see the "ClassHive system design" and "ClassHive B0 foundation spec" docs.
+Design: see the "SkoolHaus system design" and "B0 foundation spec" docs.
 
 ## Quick start (Docker)
 
@@ -89,12 +89,16 @@ Needs Python 3.12, [uv](https://docs.astral.sh/uv/), PostgreSQL 16+ and Redis 7.
 ```bash
 uv sync                          # creates .venv with exact locked versions
 cp .env.example .env
-psql -U postgres -c "CREATE DATABASE classhive" && psql -U postgres -d classhive -f docker/postgres-init.sql
+psql -U postgres -c "CREATE DATABASE skoolhaus" && psql -U postgres -d skoolhaus -f docker/postgres-init.sql
 make migrate && make seed
 make run                         # API on http://localhost:8000/docs
 make worker                      # in a second terminal
 make test
 ```
+
+A database made before the rename to SkoolHaus still works: run
+`psql -U postgres -d postgres -f docker/rename-old-names.sql` once and it takes the new names,
+keeping every row. Docker Compose does this by itself on each start.
 
 ## How the code is organised
 
@@ -104,16 +108,16 @@ make test
 - `app/modules/<key>`: one folder per module with `manifest.py`, `router.py`, `service.py`,
   `repository.py`, `models.py`, `schemas.py`, `events.py`. Modules talk to each other only through
   services and events, never through each other's tables.
-- `migrations`: Alembic, run as `classhive_owner`. Every tenant table gets `enable_tenant_rls()`.
+- `migrations`: Alembic, run as `skoolhaus_owner`. Every tenant table gets `enable_tenant_rls()`.
 
 ## Tenant isolation
 
-The API and workers connect as `classhive_app`, which cannot bypass row-level security. Each
+The API and workers connect as `skoolhaus_app`, which cannot bypass row-level security. Each
 transaction sets `app.org_id` locally; with no tenant set, tenant tables return no rows. In B0 the
 tenant comes from the `X-Dev-Org-Id` header, accepted only when `APP_ENV` is local or test and
 `DEV_TENANT_HEADER=true`. B1 replaces it with signed-in sessions.
 
-Because the policies are forced, even `classhive_owner` sees no tenant rows without a tenant set.
+Because the policies are forced, even `skoolhaus_owner` sees no tenant rows without a tenant set.
 Use the `postgres` superuser for ad-hoc inspection on your own machine.
 
 ## Events
@@ -128,7 +132,7 @@ once per event (`processed_event`), retries at 5 s, 30 s, 2 min, 10 min, 1 h, th
 
 | Command | Does |
 | --- | --- |
-| `make test` | Tests on Postgres (needs database `classhive_test`, see CI for setup) |
+| `make test` | Tests on Postgres (needs database `skoolhaus_test`, see CI for setup) |
 | `make lint` | ruff and mypy --strict |
 | `make audit` | pip-audit on locked dependencies |
 | `uv run python -m app.cli create-org --name "..." --school "..."` | Create an organisation |

@@ -41,19 +41,19 @@ Restore into a new database; nothing is ever overwritten.
 
 ```
 docker compose -f docker-compose.full.yml run --rm backup \
-  /opt/backup/restore.sh /backups/20270101T203000Z classhive_restored /srv/restore
+  /opt/backup/restore.sh /backups/20270101T203000Z skoolhaus_restored /srv/restore
 ```
 
-This checks the checksums, creates `classhive_restored` owned by `classhive_owner`,
+This checks the checksums, creates `skoolhaus_restored` owned by `skoolhaus_owner`,
 restores the dump in one transaction (stopping at the first error) and unpacks the files
-into `/srv/restore/files`. The roles `classhive_owner` and `classhive_app` must exist on the
+into `/srv/restore/files`. The roles `skoolhaus_owner` and `skoolhaus_app` must exist on the
 server (`docker/postgres-init.sql` makes them). To copy a set back from the bucket first:
 `aws s3 cp --recursive s3://<bucket>/<prefix>/<set>/ /backups/<set>/` (add
 `--endpoint-url` for R2, MinIO or Spaces).
 
 Then stop the API, worker and beat, point `DATABASE_URL` and `DATABASE_MIGRATION_URL` at
-the new database (or rename it: `ALTER DATABASE classhive RENAME TO classhive_old;
-ALTER DATABASE classhive_restored RENAME TO classhive;`), put the files back in the
+the new database (or rename it: `ALTER DATABASE skoolhaus RENAME TO skoolhaus_old;
+ALTER DATABASE skoolhaus_restored RENAME TO skoolhaus;`), put the files back in the
 `appdata` volume's `files` folder, and start them again. If the backup is older than the
 code, run `alembic upgrade head` first; `/health/ready` reports a database that is not at
 the expected migration.

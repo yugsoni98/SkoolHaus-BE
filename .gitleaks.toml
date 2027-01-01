@@ -15,5 +15,5 @@ paths = [
 ]
 regexes = [
   '''local-dev-only-secret-key-change-me-0+''',
-  '''classhive_(app|owner)''',
+  '''skoolhaus_(app|owner)''',
 ]

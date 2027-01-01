@@ -51,8 +51,8 @@ jobs:
       - run: uv sync --frozen
       - name: Create test database and roles
         run: |
-          psql -h localhost -U postgres -c "CREATE DATABASE classhive_test"
-          sed 's/ALTER DATABASE classhive /ALTER DATABASE classhive_test /; s/\\connect classhive/\\connect classhive_test/' \
+          psql -h localhost -U postgres -c "CREATE DATABASE skoolhaus_test"
+          sed 's/ALTER DATABASE skoolhaus /ALTER DATABASE skoolhaus_test /; s/\\connect skoolhaus/\\connect skoolhaus_test/' \
             docker/postgres-init.sql | psql -h localhost -U postgres -d postgres
       - name: Tests (includes the migration round trip and tenant isolation)
         # The coverage floor is in pyproject.toml.

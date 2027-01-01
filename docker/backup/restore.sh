@@ -4,8 +4,8 @@
 #   restore.sh SET_DIR NEW_DATABASE [FILES_TARGET]
 #
 # SET_DIR is a folder written by backup-once.sh (for example /backups/20270101T203000Z).
-# NEW_DATABASE must not exist yet; it is created, owned by classhive_owner. The roles
-# (classhive_owner, classhive_app) must already exist on the server, as
+# NEW_DATABASE must not exist yet; it is created, owned by skoolhaus_owner. The roles
+# (skoolhaus_owner, skoolhaus_app) must already exist on the server, as
 # docker/postgres-init.sql makes them. FILES_TARGET, when given, is the folder the files
 # archive is unpacked into (its "files" folder ends up inside it).
 #
@@ -16,7 +16,7 @@ set -euo pipefail
 set_dir="${1:?give the backup set folder}"
 target="${2:?give the name of the new database}"
 files_target="${3:-}"
-owner="${RESTORE_OWNER:-classhive_owner}"
+owner="${RESTORE_OWNER:-skoolhaus_owner}"
 
 dump=$(ls "$set_dir"/db-*.dump | head -1)
 (cd "$set_dir" && sha256sum --check --quiet SHA256SUMS-*)

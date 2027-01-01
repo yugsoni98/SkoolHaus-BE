@@ -52,7 +52,7 @@ def upgrade() -> None:
         CREATE FUNCTION audit_event_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             IF current_setting('app.audit_maintenance', true) = 'on'
-               AND pg_has_role(session_user, 'classhive_owner', 'MEMBER') THEN
+               AND pg_has_role(session_user, 'skoolhaus_owner', 'MEMBER') THEN
                 IF TG_OP = 'DELETE' THEN
                     RETURN OLD;
                 END IF;
@@ -83,13 +83,13 @@ def upgrade() -> None:
                 EXECUTE format(
                     'CREATE TABLE %I PARTITION OF audit_event FOR VALUES FROM (%L) TO (%L)',
                     name, start, (start + interval '1 month')::date);
-                EXECUTE format('REVOKE ALL ON %I FROM classhive_app', name);
+                EXECUTE format('REVOKE ALL ON %I FROM skoolhaus_app', name);
             END IF;
             RETURN name;
         END $$
     """)
     op.execute("REVOKE ALL ON FUNCTION audit_add_month(date) FROM PUBLIC")
-    op.execute("GRANT EXECUTE ON FUNCTION audit_add_month(date) TO classhive_app")
+    op.execute("GRANT EXECUTE ON FUNCTION audit_add_month(date) TO skoolhaus_app")
     for offset in range(0, 3):
         op.execute(
             f"SELECT audit_add_month((date_trunc('month', now()) "
@@ -112,9 +112,9 @@ def upgrade() -> None:
     op.execute("CREATE INDEX ix_security_log_subject ON security_log (subject_hash, occurred_at)")
 
     for table in ("audit_event", "audit_event_default", "security_log"):
-        op.execute(f"REVOKE ALL ON {table} FROM classhive_app")
-    op.execute("GRANT SELECT, INSERT ON audit_event TO classhive_app")
-    op.execute("GRANT INSERT ON security_log TO classhive_app")
+        op.execute(f"REVOKE ALL ON {table} FROM skoolhaus_app")
+    op.execute("GRANT SELECT, INSERT ON audit_event TO skoolhaus_app")
+    op.execute("GRANT INSERT ON security_log TO skoolhaus_app")
 
 
 def downgrade() -> None:

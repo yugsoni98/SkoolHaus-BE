@@ -48,7 +48,7 @@ def upgrade() -> None:
     )
     op.execute(
         "GRANT EXECUTE ON FUNCTION security_log_page(timestamptz, uuid, text, timestamptz, "
-        "timestamptz, integer) TO classhive_app"
+        "timestamptz, integer) TO skoolhaus_app"
     )
 
 

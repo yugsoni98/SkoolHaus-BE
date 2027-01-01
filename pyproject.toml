@@ -1,5 +1,5 @@
 [project]
-name = "educore"
+name = "skoolhaus-be"
 version = "0.1.0"
 description = "SkoolHaus school ERP backend"
 readme = "README.md"

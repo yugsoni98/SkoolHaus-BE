@@ -172,9 +172,9 @@ async def test_bad_bodies_are_422(client: AsyncClient, path: str) -> None:
     assert r.status_code == 422
 
 
-async def test_older_apps_client_header_is_still_read(client: AsyncClient) -> None:
+async def test_client_header_is_read(client: AsyncClient) -> None:
     r = await client.post(
         "/api/v1/auth/refresh",
-        headers={"X-ClassHive-Client": "web", "Origin": "http://localhost:5173"},
+        headers={"X-SkoolHaus-Client": "web", "Origin": "http://localhost:5173"},
     )
     assert r.json()["error"]["code"] != "auth.client_header_required"

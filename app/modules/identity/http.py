@@ -11,18 +11,13 @@ from app.modules.identity.sessions import ClientInfo, IssuedTokens
 from app.modules.identity.signin import SignInResult
 
 COOKIE = "sh_refresh"
-# The app sends X-SkoolHaus-Client; X-ClassHive-Client is still read from older builds.
-CLIENT_HEADERS = ("x-skoolhaus-client", "x-classhive-client")
+CLIENT_HEADER = "x-skoolhaus-client"
 COOKIE_PATH = "/api/v1/auth"
 Client = Literal["web", "mobile"]
 
 
 def client_header(request: Request) -> str | None:
-    for name in CLIENT_HEADERS:
-        value = request.headers.get(name)
-        if value is not None:
-            return value
-    return None
+    return request.headers.get(CLIENT_HEADER)
 
 
 def client_type(request: Request) -> Client:

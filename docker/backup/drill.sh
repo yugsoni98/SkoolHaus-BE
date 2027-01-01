@@ -33,7 +33,7 @@ forced=$(q "SELECT count(*) FROM pg_class WHERE relforcerowsecurity")
 echo "[drill] migration $version; $orgs organisations, $accounts accounts, $audits audit rows; $forced tables with forced row-level security"
 [ -n "$version" ] || { echo "[drill] FAILED: no migration version" >&2; exit 1; }
 [ "$forced" -gt 0 ] || { echo "[drill] FAILED: row-level security did not come back" >&2; exit 1; }
-app_role="${DRILL_APP_ROLE:-classhive_app}"
+app_role="${DRILL_APP_ROLE:-skoolhaus_app}"
 if [ "$(q "SELECT count(*) FROM pg_roles WHERE rolname = '$app_role'")" = "1" ]; then
   [ "$(q "SELECT has_table_privilege('$app_role', 'organisation', 'SELECT')")" = "t" ] \
     || { echo "[drill] FAILED: $app_role can't read the restored tables" >&2; exit 1; }

@@ -1,4 +1,4 @@
-# SkoolHaus API (EduCore). Two stages: dependencies are built with uv, then copied into a
+# SkoolHaus API. Two stages: dependencies are built with uv, then copied into a
 # slim image that runs as a non-root user.
 #
 #   docker build -f docker/Dockerfile -t skoolhaus-api .
@@ -19,7 +19,7 @@ ENV PATH=/opt/venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     WEB_CONCURRENCY=2
 WORKDIR /srv
 RUN useradd --create-home --uid 10001 appuser \
-    && mkdir -p /srv/data/files /srv/data/keys \
+    && mkdir -p /srv/data/files /srv/data/keys /srv/data/beat \
     && chown -R appuser:appuser /srv/data
 COPY --from=build /opt/venv /opt/venv
 COPY alembic.ini ./

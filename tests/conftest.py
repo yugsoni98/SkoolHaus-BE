@@ -1,13 +1,13 @@
 import os
 
-TEST_DB = "classhive_test"
+TEST_DB = "skoolhaus_test"
 os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault(
-    "DATABASE_URL", f"postgresql+asyncpg://classhive_app:classhive_app@localhost:5432/{TEST_DB}"
+    "DATABASE_URL", f"postgresql+asyncpg://skoolhaus_app:skoolhaus_app@localhost:5432/{TEST_DB}"
 )
 os.environ.setdefault(
     "DATABASE_MIGRATION_URL",
-    f"postgresql+psycopg://classhive_owner:classhive_owner@localhost:5432/{TEST_DB}",
+    f"postgresql+psycopg://skoolhaus_owner:skoolhaus_owner@localhost:5432/{TEST_DB}",
 )
 os.environ.setdefault("REDIS_URL", "redis://localhost:6379/14")
 os.environ.setdefault("CELERY_BROKER_URL", "redis://localhost:6379/15")

@@ -16,9 +16,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_env: Env = "local"
-    database_url: str = "postgresql+asyncpg://classhive_app:classhive_app@localhost:5432/classhive"
+    database_url: str = "postgresql+asyncpg://skoolhaus_app:skoolhaus_app@localhost:5432/skoolhaus"
     database_migration_url: str = (
-        "postgresql+psycopg://classhive_owner:classhive_owner@localhost:5432/classhive"
+        "postgresql+psycopg://skoolhaus_owner:skoolhaus_owner@localhost:5432/skoolhaus"
     )
     db_pool_size: int = 10
     db_max_overflow: int = 5

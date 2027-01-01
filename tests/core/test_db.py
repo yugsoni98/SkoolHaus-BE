@@ -23,7 +23,7 @@ async def test_app_role_cannot_bypass_rls_or_run_ddl(db: AsyncSession) -> None:
             text("SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user")
         )
     ).one()
-    assert row == ("classhive_app", False)
+    assert row == ("skoolhaus_app", False)
 
 
 async def test_app_role_cannot_create_tables(db: AsyncSession) -> None:
