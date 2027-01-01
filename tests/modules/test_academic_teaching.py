@@ -1,7 +1,8 @@
-from datetime import date, timedelta
+from datetime import timedelta
 
 from httpx import AsyncClient
 
+from app.core.clock import school_today
 from tests.academic_helpers import make_year, trust_with_boards
 from tests.access_helpers import make_member
 from tests.identity_helpers import bearer, make_guardian, token_for
@@ -11,7 +12,7 @@ A = "/api/v1/academic"
 
 async def _school(client: AsyncClient):  # type: ignore[no-untyped-def]
     setup, owner = await trust_with_boards(client)
-    start = date.today().replace(day=1) - timedelta(days=60)
+    start = school_today().replace(day=1) - timedelta(days=60)
     year = await make_year(
         client,
         owner,
@@ -68,7 +69,7 @@ async def test_section_scope_follows_teaching_assignments(client: AsyncClient) -
             "account_id": str(teacher),
             "kind": "subject_teacher",
             "subject_id": subs["MATH"],
-            "valid_from": str(date.today() - timedelta(days=10)),
+            "valid_from": str(school_today() - timedelta(days=10)),
         },
     )
     assert maths.status_code == 201, maths.text
@@ -97,7 +98,7 @@ async def test_section_scope_follows_teaching_assignments(client: AsyncClient) -
     ).status_code == 403
 
     # Ending the maths assignment yesterday removes Class 7 B at once.
-    yesterday = str(date.today() - timedelta(days=1))
+    yesterday = str(school_today() - timedelta(days=1))
     ended = await client.patch(
         f"{A}/teaching-assignments/{maths.json()['id']}",
         headers=owner,
@@ -115,7 +116,7 @@ async def test_one_class_teacher_at_a_time_and_plan_rules(client: AsyncClient) -
     first = await make_member(setup, "class_teacher", "sections")
     second = await make_member(setup, "class_teacher", "sections")
     a6 = sections["Class 6 A"]["id"]
-    today = date.today()
+    today = school_today()
     start = str(today - timedelta(days=10))
     r1 = await client.post(
         f"{A}/teaching-assignments",

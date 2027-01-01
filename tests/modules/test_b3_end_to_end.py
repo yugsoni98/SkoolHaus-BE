@@ -2,11 +2,11 @@
 teacher, parent, principal and accountant."""
 
 import uuid
-from datetime import date
 
 import pytest
 from httpx import AsyncClient
 
+from app.core.clock import school_today
 from app.modules.identity.normalise import normalise_phone
 from app.modules.identity.otp import fake_inbox
 from tests.access_helpers import make_member
@@ -158,7 +158,7 @@ async def test_from_enquiry_to_transfer_certificate(client: AsyncClient) -> None
     await client.post(
         f"{P}/students/{sid}/leave",
         headers=officer,
-        json={"on": str(date.today()), "reason": "Family moved to Ludhiana"},
+        json={"on": str(school_today()), "reason": "Family moved to Ludhiana"},
     )
     accountant = bearer(
         await token_for(

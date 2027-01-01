@@ -1,5 +1,6 @@
 from httpx import AsyncClient
 
+from app.core.clock import school_today
 from tests.fees_helpers import F, fee_school, kid, staff
 from tests.identity_helpers import random_phone
 from tests.people_helpers import P
@@ -107,7 +108,7 @@ async def test_cheque_waits_then_bounces(client: AsyncClient) -> None:
 
 
 async def test_advance_is_used_on_the_next_invoice(client: AsyncClient) -> None:
-    from datetime import date, timedelta
+    from datetime import timedelta
 
     _setup, owner, year, a, _ = await _invoiced(client)
     due = (await _account(client, owner, a["id"]))["balance"]
@@ -116,7 +117,7 @@ async def test_advance_is_used_on_the_next_invoice(client: AsyncClient) -> None:
         headers=owner,
         json={"student_id": a["id"], "amount": due + 1_000_000, "method": "cash"},
     )
-    later = str(date.today() + timedelta(days=90))
+    later = str(school_today() + timedelta(days=90))
     r = await client.post(
         f"{F}/invoices/generate",
         headers=owner,

@@ -8,13 +8,13 @@ import hashlib
 import io
 import json
 import uuid
-from datetime import date
 from typing import Any
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import create_engine, text
 
+from app.core.clock import school_today
 from app.core.crypto import blind_index, decrypt_field
 from app.core.db.session import unit_of_work
 from app.core.db.tenant import apply_tenant
@@ -186,7 +186,7 @@ async def test_full_numbers_only_in_the_files_and_for_those_allowed(client: Asyn
     left = await client.post(
         f"{P}/students/{k['id']}/leave",
         headers=owner,
-        json={"on": str(date.today()), "reason": "Family moved to Chennai"},
+        json={"on": str(school_today()), "reason": "Family moved to Chennai"},
     )
     assert left.status_code == 200, left.text
     tc = await client.post(

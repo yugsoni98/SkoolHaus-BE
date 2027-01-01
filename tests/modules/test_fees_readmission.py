@@ -8,6 +8,7 @@ from typing import Any
 
 from httpx import AsyncClient
 
+from app.core.clock import school_today
 from tests.academic_helpers import make_year
 from tests.fees_helpers import F, fee_school, kid, staff
 from tests.modules.test_fees_corrections import (
@@ -22,7 +23,7 @@ from tests.modules.test_fees_corrections import (
 )
 from tests.people_helpers import A, P
 
-TODAY = date.today()
+TODAY = school_today()
 
 
 async def _concession(

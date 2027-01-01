@@ -1,8 +1,9 @@
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import Any
 
 from httpx import AsyncClient
 
+from app.core.clock import school_today
 from tests.academic_helpers import make_year, trust_with_boards
 
 A = "/api/v1/academic"
@@ -12,7 +13,7 @@ P = "/api/v1/people"
 async def school_year(client: AsyncClient, grades: tuple[str, str] = ("6", "7"), sections: int = 2):  # type: ignore[no-untyped-def]
     """Jaipur (CBSE) with an active year that includes today, classes, sections and plans."""
     setup, owner = await trust_with_boards(client)
-    start = date.today().replace(day=1) - timedelta(days=60)
+    start = school_today().replace(day=1) - timedelta(days=60)
     year = await make_year(
         client,
         owner,

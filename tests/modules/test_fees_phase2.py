@@ -1,12 +1,13 @@
 """Phase 2: no 500-row cap, bank statement matching, test checkout and UPI AutoPay."""
 
 import uuid
-from datetime import date, timedelta
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
 from httpx import AsyncClient
 
+from app.core.clock import school_today
 from app.modules.fees import online
 from tests.fees_helpers import F, fee_school, kid
 from tests.identity_helpers import bearer, random_phone, token_for
@@ -94,7 +95,7 @@ async def test_lists_page_past_any_cap_and_totals_come_from_the_database(
 async def test_bank_statement_pairs_lines_with_receipts(client: AsyncClient) -> None:
     setup, owner, a, _ = await _online(client)
     b = a
-    today = date.today()
+    today = school_today()
     chq = (
         await client.post(
             f"{F}/payments",
@@ -197,7 +198,7 @@ async def test_autopay_tells_a_day_ahead_then_charges_once(client: AsyncClient) 
     setup, owner, a, _ = await _online(client)
     parent = await _parent(client, setup, owner, a)
     due = await _balance(client, owner, a["id"])
-    day = date.today() + timedelta(days=3)
+    day = school_today() + timedelta(days=3)
     while day.day > 28:
         day += timedelta(days=1)
     cap = min(due, 1_000_000)

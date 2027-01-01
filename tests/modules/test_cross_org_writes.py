@@ -19,7 +19,11 @@ MODULES = ("fees", "timetable", "attendance", "comms")
 
 def _writes(school: str) -> list[tuple[str, str, dict[str, object]]]:
     return [
-        ("POST", "/fees/heads", {"school_id": school, "code": "ISO1", "name": {"en": "Iso"}, "kind": "tuition"}),
+        (
+            "POST",
+            "/fees/heads",
+            {"school_id": school, "code": "ISO1", "name": {"en": "Iso"}, "kind": "tuition"},
+        ),
         (
             "POST",
             "/fees/concessions",
@@ -36,7 +40,13 @@ def _writes(school: str) -> list[tuple[str, str, dict[str, object]]]:
         (
             "POST",
             "/academic/years",
-            {"school_id": school, "name": "2031-32", "start_date": "2031-04-01", "end_date": "2032-03-31", "board": "cbse"},
+            {
+                "school_id": school,
+                "name": "2031-32",
+                "start_date": "2031-04-01",
+                "end_date": "2032-03-31",
+                "board": "cbse",
+            },
         ),
         ("POST", "/academic/houses", {"school_id": school, "name": {"en": "Iso"}}),
         ("POST", "/timetable/rooms", {"school_id": school, "code": "ISO1", "name": "Iso"}),
@@ -44,12 +54,24 @@ def _writes(school: str) -> list[tuple[str, str, dict[str, object]]]:
         (
             "PUT",
             "/comms/providers",
-            {"school_id": school, "channel": "sms", "provider": "fake", "config": {}, "active": True},
+            {
+                "school_id": school,
+                "channel": "sms",
+                "provider": "fake",
+                "config": {},
+                "active": True,
+            },
         ),
         (
             "POST",
             "/people/students",
-            {"school_id": school, "first_name": "Iso", "last_name": "Check", "birth_date": "2019-06-01", "gender": "female"},
+            {
+                "school_id": school,
+                "first_name": "Iso",
+                "last_name": "Check",
+                "birth_date": "2019-06-01",
+                "gender": "female",
+            },
         ),
     ]
 
@@ -71,13 +93,24 @@ async def test_another_organisations_school_is_refused_and_stays_free(client: As
     r = await client.post(
         f"{API}/fees/heads",
         headers=them,
-        json={"school_id": str(theirs.jaipur), "code": "ISO1", "name": {"en": "Own"}, "kind": "tuition"},
+        json={
+            "school_id": str(theirs.jaipur),
+            "code": "ISO1",
+            "name": {"en": "Own"},
+            "kind": "tuition",
+        },
     )
     assert r.status_code == 201, r.text
     r = await client.put(
         f"{API}/comms/providers",
         headers=them,
-        json={"school_id": str(theirs.jaipur), "channel": "sms", "provider": "fake", "config": {}, "active": True},
+        json={
+            "school_id": str(theirs.jaipur),
+            "channel": "sms",
+            "provider": "fake",
+            "config": {},
+            "active": True,
+        },
     )
     assert r.status_code == 200, r.text
 
@@ -86,7 +119,9 @@ async def test_another_organisations_school_in_the_header_is_refused(client: Asy
     ours = await make_org_setup()
     theirs = await make_org_setup()
     me = bearer(await token_for(ours.org_id, ours.owner_id), theirs.jaipur)
-    r = await client.get(f"{API}/academic/years", headers=me, params={"school_id": str(theirs.jaipur)})
+    r = await client.get(
+        f"{API}/academic/years", headers=me, params={"school_id": str(theirs.jaipur)}
+    )
     assert r.status_code == 403, r.text
     assert r.json()["error"]["code"] == "access.school_denied"
 
@@ -97,7 +132,12 @@ async def test_an_unknown_school_id_is_not_found(client: AsyncClient) -> None:
     r = await client.post(
         f"{API}/academic/years",
         headers=me,
-        json={"school_id": str(uuid.uuid4()), "name": "2031-32", "start_date": "2031-04-01", "end_date": "2032-03-31"},
+        json={
+            "school_id": str(uuid.uuid4()),
+            "name": "2031-32",
+            "start_date": "2031-04-01",
+            "end_date": "2032-03-31",
+        },
     )
     assert r.status_code == 404, r.text
 

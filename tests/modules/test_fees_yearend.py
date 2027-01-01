@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from httpx import AsyncClient
 from sqlalchemy import select
 
+from app.core.clock import school_today
 from app.core.db.session import unit_of_work
 from app.core.db.tenant import apply_tenant
 from app.modules.fees.gateway import Credentials, Fake
@@ -28,7 +29,7 @@ async def test_tc_waits_for_dues_unless_a_reason_is_given(client: AsyncClient) -
     await client.post(
         f"{P}/students/{a['id']}/leave",
         headers=owner,
-        json={"on": str(date.today()), "reason": "Family moved to Pune"},
+        json={"on": str(school_today()), "reason": "Family moved to Pune"},
     )
     url = f"{P}/students/{a['id']}/transfer-certificate"
     blocked = await client.post(url, headers=owner, json={"dues_cleared": True})
@@ -64,7 +65,7 @@ async def test_tc_is_issued_once_dues_are_paid(client: AsyncClient) -> None:
     await client.post(
         f"{P}/students/{a['id']}/leave",
         headers=owner,
-        json={"on": str(date.today()), "reason": "Family moved to Pune"},
+        json={"on": str(school_today()), "reason": "Family moved to Pune"},
     )
     tc = await client.post(f"{P}/students/{a['id']}/transfer-certificate", headers=owner, json={})
     assert tc.status_code == 201, tc.text
@@ -123,7 +124,7 @@ async def test_reconciliation_recovers_a_missed_webhook(client: AsyncClient, app
             f"{F}/online/orders", headers=owner, json={"student_id": a["id"], "amount": 10_000}
         )
     ).json()
-    today = date.today()
+    today = school_today()
     noon = int(time.mktime(today.timetuple())) + 12 * 3600
     Fake(CREDS).capture(order["provider_order_id"], noon)  # paid, but no webhook arrives
     stray = await Fake(CREDS).create_order(700, "x", {})

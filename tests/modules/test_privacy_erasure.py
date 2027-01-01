@@ -3,7 +3,6 @@ legal holds, proof for paper consent, append-only consent records, and PEN and A
 only to roles that need them."""
 
 import uuid
-from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +11,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from app.core.clock import school_today
 from app.core.db.session import unit_of_work
 from app.core.db.tenant import apply_tenant
 from tests.attendance_helpers import att_school
@@ -161,7 +161,7 @@ async def test_erasure_end_to_end(client: AsyncClient) -> None:
     left = await client.post(
         f"{P}/students/{k['id']}/leave",
         headers=owner,
-        json={"on": str(date.today()), "reason": "Family moved to Pune", "kind": "relocation"},
+        json={"on": str(school_today()), "reason": "Family moved to Pune", "kind": "relocation"},
     )
     assert left.status_code == 200, left.text
 
@@ -279,7 +279,7 @@ async def test_erasure_waits_for_fees(client: AsyncClient) -> None:
     left = await client.post(
         f"{P}/students/{k['id']}/leave",
         headers=owner,
-        json={"on": str(date.today()), "reason": "Family moved to Pune", "kind": "transfer"},
+        json={"on": str(school_today()), "reason": "Family moved to Pune", "kind": "transfer"},
     )
     assert left.status_code == 200, left.text
     rid = await _ask_erasure(client, parent, k["id"])

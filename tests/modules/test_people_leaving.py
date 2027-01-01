@@ -2,6 +2,7 @@ from datetime import date
 
 from httpx import AsyncClient
 
+from app.core.clock import school_today
 from app.modules.people.leaving import date_in_words
 from tests.access_helpers import make_member
 from tests.identity_helpers import bearer, random_phone, token_for
@@ -44,7 +45,7 @@ async def test_leaving_and_transfer_certificates(client: AsyncClient) -> None:
     left = await client.post(
         f"{P}/students/{s['id']}/leave",
         headers=owner,
-        json={"on": str(date.today()), "reason": "Family moved to Chennai"},
+        json={"on": str(school_today()), "reason": "Family moved to Chennai"},
     )
     assert left.json()["status"] == "left"
     accountant = bearer(
@@ -65,7 +66,7 @@ async def test_leaving_and_transfer_certificates(client: AsyncClient) -> None:
     )
     assert tc.status_code == 201, tc.text
     t = tc.json()
-    assert t["serial_number"] == f"TC/{date.today().year}/0001"
+    assert t["serial_number"] == f"TC/{school_today().year}/0001"
     assert t["fields"]["birth_date_in_words"] == "Fifteenth January Two thousand fourteen"
     assert t["fields"]["father_name"] == "Mohan Iyer"
     assert t["fields"]["last_class"] == "Class 6"
@@ -86,7 +87,7 @@ async def test_leaving_and_transfer_certificates(client: AsyncClient) -> None:
         )
     ).json()
     assert fixed["cancelled"]["status"] == "cancelled"
-    assert fixed["reissued"]["serial_number"] == f"TC/{date.today().year}/0002"
+    assert fixed["reissued"]["serial_number"] == f"TC/{school_today().year}/0002"
     assert fixed["reissued"]["reissue_of"] == t["id"]
     pdf = await client.get(f"{P}/transfer-certificates/{t['id']}/pdf", headers=owner)
     assert pdf.headers["content-type"] == "application/pdf"

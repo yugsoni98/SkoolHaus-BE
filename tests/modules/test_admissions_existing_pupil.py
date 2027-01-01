@@ -1,10 +1,11 @@
 """Admitting an application for a child the school already has: link or create with a reason."""
 
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import Any
 
 from httpx import AsyncClient
 
+from app.core.clock import school_today
 from tests.admissions_helpers import AD, open_cycle
 from tests.identity_helpers import random_phone
 from tests.people_helpers import P
@@ -56,7 +57,7 @@ async def test_an_application_for_a_pupil_who_left_links_to_their_record(
     await client.post(
         f"{P}/students/{sid}/leave",
         headers=owner,
-        json={"on": str(date.today()), "reason": "Moved to Delhi"},
+        json={"on": str(school_today()), "reason": "Moved to Delhi"},
     )
     # A new season's application for the same child, by the same mother.
     nxt = (
@@ -66,7 +67,7 @@ async def test_an_application_for_a_pupil_who_left_links_to_their_record(
             json={
                 "year_id": year["id"],
                 "name": "Mid-year admissions",
-                "opens_on": str(date.today() - timedelta(days=1)),
+                "opens_on": str(school_today() - timedelta(days=1)),
                 "closes_on": year["end_date"],
             },
         )

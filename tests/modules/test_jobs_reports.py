@@ -9,6 +9,7 @@ import pytest
 from httpx import AsyncClient
 from openpyxl import load_workbook
 
+from app.core.clock import school_today
 from tests.attendance_helpers import T, att_school, last_weekday, mark
 from tests.fees_helpers import F, fee_school, kid, staff
 from tests.jobs_helpers import (
@@ -110,7 +111,7 @@ async def test_fee_reports_in_the_background(client: AsyncClient) -> None:
     setup, owner, year, secs, _heads, _st = await fee_school(client)
     await kid(client, owner, setup, secs["Class 1 A"]["id"], "Asha")
     school = str(setup.jaipur)
-    today = date.today()
+    today = school_today()
     desk = await staff(setup, "accountant")
     cases = [
         ("/reports/day-book", {"school_id": school}, "day-book-"),

@@ -3,6 +3,7 @@ from typing import Any
 
 from httpx import AsyncClient
 
+from app.core.clock import school_today
 from tests.access_helpers import switch_on
 from tests.identity_helpers import bearer, token_for
 from tests.people_helpers import add_student, school_year
@@ -44,7 +45,7 @@ async def fee_school(client: AsyncClient, approve: bool = True, late: dict[str, 
         assert r.status_code == 201, r.text
         heads[code] = r.json()["id"]
     start = date.fromisoformat(year["start_date"])
-    today = date.today()
+    today = school_today()
     dues = [
         today - timedelta(days=20),
         today + timedelta(days=60),
@@ -91,7 +92,7 @@ async def kid(
 ) -> dict[str, Any]:
     """A pupil admitted before the year began (so every instalment is billed), unless
     `admitted` says otherwise."""
-    on = admitted or date.today() - timedelta(days=100)
+    on = admitted or school_today() - timedelta(days=100)
     return await add_student(
         client,
         owner,

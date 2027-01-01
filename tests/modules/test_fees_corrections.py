@@ -7,6 +7,7 @@ from typing import Any
 from httpx import AsyncClient
 from sqlalchemy import text
 
+from app.core.clock import school_today
 from app.core.db.session import unit_of_work
 from app.core.db.tenant import apply_tenant
 from app.modules.fees.concessions import apply_lines
@@ -20,7 +21,7 @@ TUI, ADM, TRN = 1_200_000, 500_000, 300_001  # one quarter of each head in fee_s
 
 
 def far() -> str:
-    return str(date.today() + timedelta(days=400))
+    return str(school_today() + timedelta(days=400))
 
 
 async def _account(client: AsyncClient, h: dict[str, str], sid: str) -> dict[str, Any]:
@@ -63,7 +64,7 @@ async def _actions(setup: Any, prefix: str) -> list[str]:
 
 async def test_a_pupil_admitted_mid_year_skips_instalments_due_before(client: AsyncClient) -> None:
     setup, owner, year, secs, _, _ = await fee_school(client)
-    late = await kid(client, owner, setup, secs["Class 1 A"]["id"], "Lata", admitted=date.today())
+    late = await kid(client, owner, setup, secs["Class 1 A"]["id"], "Lata", admitted=school_today())
     await _generate(client, owner, year, far())
     invs = (await _account(client, owner, late["id"]))["invoices"]
     # the first quarter fell due 20 days before Lata was admitted
@@ -80,7 +81,7 @@ async def test_one_time_heads_are_billed_only_to_pupils_new_this_year(client: As
     new = await kid(client, owner, setup, sec, "Naya")
     moved_up = await kid(client, owner, setup, sec, "Mohan", previous_status="same_school")
     long_ago = await kid(
-        client, owner, setup, sec, "Lalit", admitted=date.today() - timedelta(days=900)
+        client, owner, setup, sec, "Lalit", admitted=school_today() - timedelta(days=900)
     )
     await _generate(client, owner, year)
     q1 = {
@@ -98,7 +99,7 @@ async def test_an_invoice_raised_by_hand_for_one_pupil(client: AsyncClient) -> N
         "year_id": year["id"],
         "head_id": heads["ADM"],
         "amount": 250_000,
-        "due_on": str(date.today() + timedelta(days=7)),
+        "due_on": str(school_today() + timedelta(days=7)),
         "reason": "Admission fee agreed late by the principal",
     }
     desk = await staff(setup, "front_desk")
@@ -182,7 +183,7 @@ async def test_leaving_voids_future_unpaid_invoices(client: AsyncClient) -> None
     r = await client.post(
         f"{P}/students/{a['id']}/leave",
         headers=owner,
-        json={"on": str(date.today()), "reason": "Family moved to Pune"},
+        json={"on": str(school_today()), "reason": "Family moved to Pune"},
     )
     assert r.status_code == 200, r.text
     acc = await _account(client, owner, a["id"])
@@ -446,7 +447,7 @@ def test_the_financial_year_runs_april_to_march() -> None:
 async def test_receipt_numbers_restart_each_april(client: AsyncClient) -> None:
     setup, owner, _year, secs, _, _ = await fee_school(client)
     a = await kid(client, owner, setup, secs["Class 1 A"]["id"], "Asha")
-    today = date.today()
+    today = school_today()
     fy_start = date(financial_year(today)[0], 4, 1)
     numbers = []
     for on in (fy_start - timedelta(days=1), fy_start, date(fy_start.year + 1, 1, 1)):

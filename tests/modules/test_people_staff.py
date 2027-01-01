@@ -1,10 +1,11 @@
-from datetime import date, timedelta
+from datetime import timedelta
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.core.clock import school_today
 from tests.access_helpers import make_member
 from tests.identity_helpers import bearer, token_for
 from tests.people_helpers import P, school_year
@@ -145,7 +146,7 @@ async def test_staff_leaving_ends_assignments_and_access(client: AsyncClient) ->
             "section_id": secs["Class 6 A"]["id"],
             "account_id": str(t),
             "kind": "class_teacher",
-            "valid_from": str(date.today() - timedelta(days=5)),
+            "valid_from": str(school_today() - timedelta(days=5)),
         },
     )
     h = bearer(await token_for(setup.org_id, t))
@@ -153,7 +154,7 @@ async def test_staff_leaving_ends_assignments_and_access(client: AsyncClient) ->
     r = await client.post(
         f"{P}/staff/{prof['id']}/leave",
         headers=owner,
-        json={"on": str(date.today()), "reason": "Resigned"},
+        json={"on": str(school_today()), "reason": "Resigned"},
     )
     assert r.json()["status"] == "left"
     assert (await client.get("/api/v1/me", headers=h)).status_code == 401
@@ -164,7 +165,7 @@ async def test_staff_leaving_ends_assignments_and_access(client: AsyncClient) ->
             params={"year_id": year["id"], "account_id": str(t)},
         )
     ).json()["items"]
-    assert assignments[0]["valid_until"] == str(date.today())
+    assert assignments[0]["valid_until"] == str(school_today())
 
 
 @pytest.mark.usefixtures("app")
@@ -192,7 +193,7 @@ async def test_future_leaving_date_is_met_by_the_hourly_job(client: AsyncClient)
     r = await client.post(
         f"{P}/staff/{prof['id']}/leave",
         headers=owner,
-        json={"on": str(date.today() + timedelta(days=10)), "reason": "Moving city"},
+        json={"on": str(school_today() + timedelta(days=10)), "reason": "Moving city"},
     )
     assert r.json()["status"] == "leaving"
     h = bearer(await token_for(setup.org_id, t))
@@ -201,7 +202,7 @@ async def test_future_leaving_date_is_met_by_the_hourly_job(client: AsyncClient)
         await apply_tenant(db, setup.org_id)
         row = await db.get(StaffProfile, __import__("uuid").UUID(prof["id"]))
         assert row is not None
-        row.left_on = date.today()
+        row.left_on = school_today()
     engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
     try:
         assert await end_leavers(async_sessionmaker(engine, expire_on_commit=False)) >= 1
@@ -257,7 +258,7 @@ async def test_a_leaver_who_is_a_parent_keeps_parent_access(client: AsyncClient)
     r = await client.post(
         f"{P}/staff/{prof['id']}/leave",
         headers=owner,
-        json={"on": str(date.today()), "reason": "Resigned"},
+        json={"on": str(school_today()), "reason": "Resigned"},
     )
     assert r.json()["status"] == "left"
     assert (await client.get("/api/v1/me", headers=old)).status_code == 401  # signed out

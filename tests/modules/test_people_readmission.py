@@ -8,6 +8,7 @@ from typing import Any
 from httpx import AsyncClient
 from sqlalchemy import text
 
+from app.core.clock import school_today
 from app.core.db.session import unit_of_work
 from app.core.db.tenant import apply_tenant
 from tests.academic_helpers import make_year
@@ -57,7 +58,7 @@ async def test_a_pupil_who_left_is_found_and_admitted_again(client: AsyncClient)
     left = await client.post(
         f"{P}/students/{kid['id']}/leave",
         headers=owner,
-        json={"on": str(date.today()), "reason": "Family moved to Pune"},
+        json={"on": str(school_today()), "reason": "Family moved to Pune"},
     )
     assert left.json()["status"] == "left"
 
@@ -101,7 +102,7 @@ async def test_a_pupil_who_left_is_found_and_admitted_again(client: AsyncClient)
     assert data["admission_number"] == kid["admission_number"]
     assert data["enrolment"]["section_id"] == secs["Class 6 B"]["id"]
     assert data["enrolment"]["status"] == "active"
-    assert data["enrolment"]["section_history"][-1]["back"] == str(date.today())
+    assert data["enrolment"]["section_history"][-1]["back"] == str(school_today())
     [row] = await _audit(setup.org_id, "people.student.readmitted")
     assert row["changes"]["before"]["status"] == "left"
     assert row["changes"]["reason"] == "Family is back"
@@ -144,7 +145,7 @@ async def test_readmission_in_a_later_year_keeps_the_old_place(client: AsyncClie
     await client.post(
         f"{P}/students/{kid['id']}/leave",
         headers=owner,
-        json={"on": str(date.today()), "reason": "Moved away", "kind": "relocation"},
+        json={"on": str(school_today()), "reason": "Moved away", "kind": "relocation"},
     )
     start = date.fromisoformat(str(year["end_date"])) + timedelta(days=1)
     nxt = await make_year(client, owner, setup.jaipur, start=start, board="cbse")

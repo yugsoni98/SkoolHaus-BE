@@ -4,10 +4,10 @@ import csv
 import io
 import time
 import uuid
-from datetime import date
 
 from httpx import AsyncClient
 
+from app.core.clock import school_today
 from app.core.csvout import safe_cell, to_csv
 from app.modules.fees.gateway import Credentials, Fake
 from tests.fees_helpers import F, fee_school, kid, staff
@@ -135,7 +135,7 @@ async def test_a_term_of_fees(client: AsyncClient) -> None:
     assert await bal(asha["id"]) == 50_000
 
     # The day's reports.
-    today = str(date.today())
+    today = str(school_today())
     book = _rows(
         await client.get(
             f"{F}/reports/day-book",
