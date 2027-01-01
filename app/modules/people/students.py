@@ -375,18 +375,29 @@ async def read_aadhaar(db: AsyncSession, student: Student, reason: str) -> str |
 
 
 async def current_enrolment(db: AsyncSession, student_id: uuid.UUID) -> Enrolment | None:
-    row = await db.execute(
-        select(Enrolment)
-        .join(AcademicYear, AcademicYear.id == Enrolment.year_id)
-        .where(Enrolment.student_id == student_id)
-        .order_by(AcademicYear.status == "active", AcademicYear.start_date.desc())
-        .limit(5)
+    """The place that counts today: the active year's active enrolment first, then the
+    latest active one, then the latest of any kind."""
+    rows = (
+        (
+            await db.execute(
+                select(Enrolment)
+                .join(AcademicYear, AcademicYear.id == Enrolment.year_id)
+                .where(Enrolment.student_id == student_id)
+                .order_by(
+                    (AcademicYear.status == "active").desc(),
+                    (Enrolment.status == "active").desc(),
+                    AcademicYear.start_date.desc(),
+                )
+                .limit(5)
+            )
+        )
+        .scalars()
+        .all()
     )
-    rows = row.scalars().all()
     if not rows:
         return None
     active = [r for r in rows if r.status == "active"]
-    return (active or rows)[0]
+    return (active or list(rows))[0]
 
 
 async def change_enrolment(
