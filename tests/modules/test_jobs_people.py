@@ -278,3 +278,27 @@ async def test_a_job_link_opens_the_file_for_its_starter_only(client: AsyncClien
     forged = token.replace(str(file_id), str(setup.jaipur))
     assert (await client.get(f"/api/v1/files/download?t={forged}")).status_code == 404
     await cannot_follow(client, setup, job["id"])
+
+
+async def test_exports_and_apaar_import_need_their_rights_to_start(client: AsyncClient) -> None:
+    from tests.fees_helpers import staff
+
+    setup, _owner, year, _secs, _sec, _kids, _th = await att_school(client, pupils=1)
+    desk = await staff(setup, "accountant")
+    for r in (
+        await client.get(
+            f"{P}/exports/students", headers=desk, params={"year_id": year["id"], "background": 1}
+        ),
+        await client.get(
+            f"{P}/exports/apaar", headers=desk, params={"year_id": year["id"], "background": 1}
+        ),
+        await client.post(
+            f"{P}/imports/apaar",
+            headers=desk,
+            params={"school_id": str(setup.jaipur), "background": 1},
+            content=b"admission_number,apaar_id\n",
+        ),
+    ):
+        assert r.status_code in (403, 404), r.text
+    assert await files_left(setup.org_id) == 0
+    assert await actions(setup.org_id, "job.%") == []

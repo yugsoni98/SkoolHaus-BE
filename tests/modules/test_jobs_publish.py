@@ -178,3 +178,43 @@ async def test_timetable_publish_in_the_background(client: AsyncClient) -> None:
     done = await finish(client, setup.org_id, owner, job["id"])
     assert done["result"] == {"id": tt["id"], "status": "published"}
     assert await actor_of(setup.org_id, "timetable.published") == [setup.owner_id]
+
+
+async def test_publishing_and_exam_files_need_their_rights_to_start(client: AsyncClient) -> None:
+    s = await exam_school(client, 1)
+    await comms_on(client, s.owner, s.setup)
+    plan_id = await _worked_out(client, s)
+    desk = await staff(s.setup, "accountant")
+    r = await client.get(f"{X}/plans/{plan_id}/export", headers=desk, params={"background": "true"})
+    assert r.status_code == 403
+    n = await client.post(
+        f"{C}/notices",
+        headers=s.owner,
+        json={
+            "school_id": str(s.setup.jaipur),
+            "title": {"en": "Picnic"},
+            "body": {"en": "x"},
+            "audience": "school",
+        },
+    )
+    assert n.status_code == 201, n.text
+    r = await client.post(
+        f"{C}/notices/{n.json()['id']}/publish", headers=desk, params={"background": "true"}
+    )
+    assert r.status_code in (403, 404)
+    assert await actions(s.setup.org_id, "job.%") == []
+
+
+async def test_timetable_publish_needs_its_right_to_start(client: AsyncClient) -> None:
+    setup, owner, year, _secs, _teachers, _subjects = await tt_school(client)
+    tt = (
+        await client.post(
+            f"{TT}/timetables", headers=owner, json={"year_id": year["id"], "name": "Term 1"}
+        )
+    ).json()
+    desk = await staff(setup, "accountant")
+    r = await client.post(
+        f"{TT}/timetables/{tt['id']}/publish", headers=desk, params={"background": "true"}
+    )
+    assert r.status_code in (403, 404)
+    assert await actions(setup.org_id, "job.%") == []

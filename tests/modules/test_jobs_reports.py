@@ -54,6 +54,11 @@ async def test_month_register_and_udise_days_in_the_background(client: AsyncClie
     assert await actions(setup.org_id, "download.attendance.register") == [
         "download.attendance.register"
     ]
+    desk = await staff(setup, "accountant")
+    no_right = await client.get(
+        f"{T}/sections/{sec}/register", headers=desk, params={"month": month, "background": "1"}
+    )
+    assert no_right.status_code in (403, 404)
     # A bad month is refused at once, before anything is queued.
     bad = await client.get(
         f"{T}/sections/{sec}/register", headers=th, params={"month": "2026-13", "background": "1"}
