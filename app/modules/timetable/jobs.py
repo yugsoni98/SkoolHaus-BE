@@ -40,3 +40,20 @@ async def generate(db: AsyncSession, job: Job, progress: Progress) -> dict[str, 
     return await generate_and_audit(
         db, tt, TimetableSettings.model_validate(job.params["settings"]), job.account_id
     )
+
+
+PUBLISH = "timetable.publish"
+
+
+@job_kind(PUBLISH)
+async def publish(db: AsyncSession, job: Job, progress: Progress) -> dict[str, Any]:
+    """The clash check over every period, then the switch-over, as a job."""
+    from app.modules.access.job_actor import acting_as
+    from app.modules.timetable import service
+
+    tt = await db.get(Timetable, uuid.UUID(job.params["timetable_id"]))
+    async with acting_as(db, job) as actor:
+        if tt is None or not actor.scope_for(PUBLISH).covers_school(tt.school_id):
+            raise NotFound(code="record.not_found")
+        tt = await service.publish(db, tt, job.account_id)
+    return {"id": str(tt.id), "status": tt.status}
