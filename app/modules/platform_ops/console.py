@@ -450,3 +450,71 @@ async def events(
         }
         for e, email in (await db.execute(stmt)).all()
     ]
+
+
+async def security_log(
+    db: AsyncSession,
+    *,
+    kind: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    cursor: str | None = None,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """Sign-in events that belong to no organisation (unknown identifiers, operator sign-ins),
+    newest first. People appear only as keyed hashes. The app role can't read the table
+    itself; security_log_page() hands out one page at a time."""
+    import base64
+
+    from sqlalchemy import text
+
+    before_at: datetime | None = None
+    before_id: uuid.UUID | None = None
+    if cursor:
+        try:
+            at_raw, id_raw = base64.urlsafe_b64decode(cursor.encode()).decode().split("|")
+            before_at, before_id = datetime.fromisoformat(at_raw), uuid.UUID(id_raw)
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise ValidationFailed("cursor is not valid") from exc
+    n = min(max(limit, 1), 500)
+    rows = (
+        (
+            await db.execute(
+                text(
+                    "SELECT * FROM security_log_page(CAST(:at AS timestamptz), "
+                    "CAST(:id AS uuid), :kind, CAST(:since AS timestamptz), "
+                    "CAST(:until AS timestamptz), :n)"
+                ),
+                {
+                    "at": before_at,
+                    "id": str(before_id) if before_id else None,
+                    "kind": kind or None,
+                    "since": since,
+                    "until": until,
+                    "n": n + 1,
+                },
+            )
+        )
+        .mappings()
+        .all()
+    )
+    items = [
+        {
+            "id": str(r["id"]),
+            "at": r["occurred_at"].isoformat(),
+            "kind": r["kind"],
+            "subject_hash": r["subject_hash"],
+            "ip": r["ip"],
+            "user_agent": r["user_agent"],
+            "request_id": r["request_id"],
+            "detail": r["detail"],
+        }
+        for r in rows[:n]
+    ]
+    nxt = None
+    if len(rows) > n:
+        last = rows[n - 1]
+        nxt = base64.urlsafe_b64encode(
+            f"{last['occurred_at'].isoformat()}|{last['id']}".encode()
+        ).decode()
+    return {"items": items, "next_cursor": nxt}
