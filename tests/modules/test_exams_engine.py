@@ -112,3 +112,36 @@ def test_supplementary_and_fail() -> None:
     assert engine.overall([ok, bad], CBSE_BANDS, 0)[2] == "fail"
     pct, grade, result, _ = engine.overall([ok, ok], CBSE_BANDS, 1)
     assert (pct, grade, result) == (D("88.00"), "A2", "pass")
+
+
+def test_exempt_subject_is_left_out() -> None:
+    ok = res({"TH": Mark(D(70)), "IA": Mark(D(18))})
+    ex = res({"TH": Mark(None, exempt=True), "IA": Mark(None, exempt=True)})
+    assert (ex.exempt, ex.missing, ex.percent, ex.passed) == (True, [], None, None)
+    pct, grade, result, missing = engine.overall([ok, ex], CBSE_BANDS, 1)
+    assert (pct, grade, result, missing) == (D("88.00"), "A2", "pass", [])
+    bad = res({"TH": Mark(D(10)), "IA": Mark(D(5))})
+    # the exempt subject is no failure either
+    assert engine.overall([ok, ok, ex, bad], CBSE_BANDS, 1)[2] == "supplementary"
+    assert engine.overall([ex], CBSE_BANDS, 1)[2] == "incomplete"
+
+
+def test_supplementary_keeps_the_internal_marks() -> None:
+    kept = {"TH": Mark(D(10)), "IA": Mark(D(18))}
+    # CBSE: 25 of 80 in the theory paper plus 18 of 20 internal is 43 of 100
+    pct, ok, absent = engine.with_supplementary(
+        [T80, IA20], kept, D(25), D(80), False, [], CBSE_BANDS, D(33), False
+    )
+    assert (pct, ok, absent) == (D("43.00"), True, False)
+    # the plan asks for a pass in each kind: 25 of 80 is under a third of the theory
+    assert not engine.with_supplementary(
+        [T80, IA20], kept, D(25), D(80), False, [], CBSE_BANDS, D(33), True
+    )[1]
+    # absent from the supplementary exam fails it
+    assert engine.with_supplementary(
+        [T80, IA20], kept, None, D(80), True, [], CBSE_BANDS, D(33), False
+    ) == (D(0), False, True)
+    rows = [{"subject": "MAT", "passed": False}, {"subject": "SKT", "exempt": True}]
+    assert engine.after_supplementary(rows, "supplementary", {"MAT": (D(43), True, False)}) == (
+        "supp_passed"
+    )

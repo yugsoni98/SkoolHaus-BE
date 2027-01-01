@@ -2,6 +2,7 @@
 board exports and the holistic progress card."""
 
 import uuid
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -31,6 +32,12 @@ from app.modules.people.models import Enrolment, Student
 from app.modules.people.students import full_name
 
 router = APIRouter()
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
 READ, PLAN, ENTER = "exams.read", "exams.plan.manage", "exams.marks.enter"
 APPROVE, PUBLISH, HPC = "exams.marks.approve", "exams.results.publish", "exams.hpc.enter"
 
@@ -525,16 +532,6 @@ async def reopen_sheet(
     not_during_support(actor)
     sheet, _comp, section = await _sheet(db, sheet_id)
     _section(actor, APPROVE, section)
-    plan_id = (await db.get(AssessmentComponent, sheet.component_id)).plan_id  # type: ignore[union-attr]
-    plan = await db.get(AssessmentPlan, plan_id)
-    if (
-        plan is not None
-        and plan.published_at is not None
-        and not actor.scope_for(PUBLISH).covers_school(plan.school_id)
-    ):
-        raise Forbidden(
-            "Results are published; the office reopens these marks", code="exams.published"
-        )
     await service.reopen(db, sheet, body.reason)
     return {"id": str(sheet.id), "status": sheet.status}
 
@@ -654,6 +651,19 @@ class SupplementaryIn(BaseModel):
     absent: bool = False
 
 
+def _failed(r: ExamResult) -> list[str]:
+    return [s["subject"] for s in r.subjects if not s.get("passed") and not s.get("exempt")]
+
+
+def _supp_out(m: SupplementaryMark) -> dict[str, Any]:
+    return {
+        "marks": str(m.marks) if m.marks is not None else None,
+        "max_marks": str(m.max_marks),
+        "absent": m.absent,
+        "status": m.status,
+    }
+
+
 @router.get("/plans/{plan_id}/supplementary", dependencies=[require(READ)])
 async def supplementary_list(
     plan_id: uuid.UUID, actor: CurrentActor, db: TenantDB
@@ -678,11 +688,7 @@ async def supplementary_list(
     for m in (
         await db.execute(select(SupplementaryMark).where(SupplementaryMark.plan_id == plan.id))
     ).scalars():
-        entries.setdefault(m.student_id, {})[m.subject] = {
-            "marks": str(m.marks) if m.marks is not None else None,
-            "max_marks": str(m.max_marks),
-            "absent": m.absent,
-        }
+        entries.setdefault(m.student_id, {})[m.subject] = _supp_out(m)
     items = []
     for r in rows:
         if r.result == "fail" and r.student_id not in entries:
@@ -690,25 +696,16 @@ async def supplementary_list(
         items.append(
             {
                 **service.result_out(r),
-                "failed": [s["subject"] for s in r.subjects if not s.get("passed")],
+                "failed": _failed(r),
                 "entries": entries.get(r.student_id, {}),
             }
         )
     return {"items": items}
 
 
-@router.put("/plans/{plan_id}/students/{student_id}/supplementary", dependencies=[require(APPROVE)])
-async def put_supplementary(
-    plan_id: uuid.UUID,
-    student_id: uuid.UUID,
-    body: SupplementaryIn,
-    actor: CurrentActor,
-    db: TenantDB,
-) -> dict[str, Any]:
-    """Records a supplementary exam in a subject the pupil didn't pass, then works out their
-    result again."""
-    not_during_support(actor)
-    plan = await _plan(db, actor, plan_id, APPROVE, whole_school=False)
+async def _supp_result(
+    db: TenantDB, actor: Actor, plan: AssessmentPlan, student_id: uuid.UUID
+) -> ExamResult:
     r = (
         await db.execute(
             select(ExamResult).where(
@@ -720,8 +717,38 @@ async def put_supplementary(
         raise NotFound(code="record.not_found")
     if r.result not in ("supplementary", "supp_passed", "fail"):
         raise Conflict("This pupil has no supplementary exam", code="exams.no_supplementary")
-    failed = {s["subject"] for s in r.subjects if not s.get("passed")}
-    if body.subject not in failed:
+    return r
+
+
+async def _supp_row(
+    db: TenantDB, plan: AssessmentPlan, student_id: uuid.UUID, subject: str
+) -> SupplementaryMark | None:
+    return (
+        await db.execute(
+            select(SupplementaryMark).where(
+                SupplementaryMark.plan_id == plan.id,
+                SupplementaryMark.student_id == student_id,
+                SupplementaryMark.subject == subject,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+@router.put("/plans/{plan_id}/students/{student_id}/supplementary", dependencies=[require(APPROVE)])
+async def put_supplementary(
+    plan_id: uuid.UUID,
+    student_id: uuid.UUID,
+    body: SupplementaryIn,
+    actor: CurrentActor,
+    db: TenantDB,
+) -> dict[str, Any]:
+    """Records a supplementary exam in a subject the pupil didn't pass. The mark counts
+    only once someone else approves it. max_marks is what the supplementary paper is out
+    of (the theory paper, say 80 under CBSE); the internal marks the pupil has stay."""
+    not_during_support(actor)
+    plan = await _plan(db, actor, plan_id, APPROVE, whole_school=False)
+    r = await _supp_result(db, actor, plan, student_id)
+    if body.subject not in _failed(r):
         raise ValidationFailed(
             "A supplementary exam is only for a subject not passed", code="exams.not_failed"
         )
@@ -731,15 +758,12 @@ async def put_supplementary(
         raise ValidationFailed(
             f"Marks run from 0 to {_n(body.max_marks)}", code="exams.marks_range"
         )
-    row = (
-        await db.execute(
-            select(SupplementaryMark).where(
-                SupplementaryMark.plan_id == plan.id,
-                SupplementaryMark.student_id == student_id,
-                SupplementaryMark.subject == body.subject,
-            )
+    row = await _supp_row(db, plan, student_id, body.subject)
+    if row is not None and row.status == "approved":
+        raise Conflict(
+            "This supplementary mark is approved and counts in the result",
+            code="exams.supp_approved",
         )
-    ).scalar_one_or_none()
     if row is None:
         row = SupplementaryMark(
             id=uuid7(),
@@ -749,10 +773,14 @@ async def put_supplementary(
             student_id=student_id,
             subject=body.subject,
             max_marks=body.max_marks,
+            status="entered",
+            editors=[],
             created_by=actor.account_id,
         )
         db.add(row)
     row.marks, row.max_marks, row.absent = body.marks, body.max_marks, body.absent
+    if str(actor.account_id) not in (row.editors or []):
+        row.editors = [*(row.editors or []), str(actor.account_id)]
     row.updated_by = actor.account_id
     await db.flush()
     await audit(
@@ -762,11 +790,60 @@ async def put_supplementary(
         target_id=student_id,
         changes={"subject": body.subject, "marks": str(body.marks), "absent": body.absent},
     )
+    return service.result_out(r) | {"entry": {"subject": body.subject, **_supp_out(row)}}
+
+
+@router.post(
+    "/plans/{plan_id}/students/{student_id}/supplementary/{subject}/approve",
+    dependencies=[require(APPROVE)],
+)
+async def approve_supplementary(
+    plan_id: uuid.UUID, student_id: uuid.UUID, subject: str, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """A second person approves a supplementary mark; the pupil's result is then worked out
+    again. On published results the new result shows to the family straight away."""
+    not_during_support(actor)
+    plan = await _plan(db, actor, plan_id, APPROVE, whole_school=False)
+    r = await _supp_result(db, actor, plan, student_id)
+    row = await _supp_row(db, plan, student_id, subject)
+    if row is None:
+        raise NotFound(code="record.not_found")
+    if row.status == "approved":
+        raise Conflict("This supplementary mark is already approved", code="exams.supp_approved")
+    entered = {uuid.UUID(str(x)) for x in (row.editors or [])} | {
+        x for x in (row.created_by, row.updated_by) if x is not None
+    }
+    if actor.account_id in entered:
+        raise Forbidden("Someone who didn't enter this mark approves it", code="exams.self_approve")
+    row.status, row.approved_by, row.approved_at = "approved", actor.account_id, _now()
+    await db.flush()
+    await audit(
+        db,
+        "exams.supplementary.approved",
+        target_type="student",
+        target_id=student_id,
+        changes={"subject": subject, "marks": str(row.marks), "absent": row.absent},
+    )
     section = await db.get(Section, r.section_id)
     assert section is not None
-    await service.compute(db, plan, [section], today())
+    await service.compute(db, plan, [section], today(), only=student_id)
     await db.refresh(r)
     return service.result_out(r)
+
+
+class UnpublishIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=300)
+
+
+@router.post("/plans/{plan_id}/unpublish", dependencies=[require(PUBLISH)])
+async def unpublish(
+    plan_id: uuid.UUID, body: UnpublishIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Takes published results back from families so marks can be corrected."""
+    not_during_support(actor)
+    plan = await _plan(db, actor, plan_id, PUBLISH)
+    n = await service.unpublish(db, plan, body.reason, actor.account_id)
+    return {"unpublished": n}
 
 
 @router.post("/plans/{plan_id}/publish", dependencies=[require(PUBLISH)])

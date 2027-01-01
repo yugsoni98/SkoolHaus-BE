@@ -104,6 +104,7 @@ async def my_attendance(request: Request, actor: CurrentActor, db: TenantDB) -> 
                 .where(
                     AttendanceMark.student_id == s.id,
                     AttendanceSession.on_date >= today - timedelta(days=30),
+                    AttendanceSession.voided_at.is_(None),
                 )
                 .order_by(AttendanceSession.on_date.desc(), AttendanceSession.period)
             )

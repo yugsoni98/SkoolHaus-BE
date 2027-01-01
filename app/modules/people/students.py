@@ -458,6 +458,13 @@ async def change_enrolment(
         if count >= target.hard_limit:
             raise Conflict(f"Section {target.name} is full", code="people.section_full")
         on = body.move_on or date.today()
+        moves = [h for h in row.section_history if "to" in h and "on" in h]
+        last = date.fromisoformat(str(moves[-1]["on"])) if moves else row.joined_on
+        if on < last or on < year.start_date or on > year.end_date:
+            raise ValidationFailed(
+                "The move date is in the year, after the pupil joined and after any earlier move",
+                code="people.move_date",
+            )
         row.section_history = [
             *row.section_history,
             {

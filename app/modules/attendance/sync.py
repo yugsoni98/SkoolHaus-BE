@@ -64,6 +64,7 @@ async def pull(db: AsyncSession, sections: list[Section], since: datetime | None
                 "date": s.on_date.isoformat(),
                 "period": s.period,
                 "version": s.version,
+                "voided": s.voided_at is not None,
                 "marks": {str(m.student_id): m.mark for m in marks[s.id]},
             }
             for s in sessions

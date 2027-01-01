@@ -103,7 +103,7 @@ async def test_plan_to_published_report_card(client: AsyncClient) -> None:
     assert staff_pdf.status_code == 200
     assert staff_pdf.headers["content-type"] == "application/pdf"
 
-    # after publishing, only the office reopens marks
+    # after publishing, nobody reopens marks until the results are unpublished
     late = await client.post(
         f"{X}/sheets/{sheets[0]['id']}/reopen", headers=s.class_teacher, json={"reason": "Recheck"}
     )

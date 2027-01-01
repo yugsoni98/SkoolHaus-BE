@@ -73,7 +73,11 @@ async def attendance(
         await db.execute(
             select(AttendanceMark.student_id, AttendanceMark.mark)
             .join(AttendanceSession, AttendanceSession.id == AttendanceMark.session_id)
-            .where(AttendanceMark.student_id.in_(list(kids)), AttendanceSession.on_date == today)
+            .where(
+                AttendanceMark.student_id.in_(list(kids)),
+                AttendanceSession.on_date == today,
+                AttendanceSession.voided_at.is_(None),
+            )
             .order_by(AttendanceSession.period)
         )
     ).all():
@@ -256,6 +260,7 @@ async def teacher_day(
                     .where(
                         AttendanceSession.section_id.in_(sec_ids),
                         AttendanceSession.on_date == today,
+                        AttendanceSession.voided_at.is_(None),
                     )
                     .group_by(AttendanceSession.section_id)
                 )

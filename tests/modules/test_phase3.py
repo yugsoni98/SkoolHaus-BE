@@ -298,15 +298,36 @@ async def test_supplementary_exam_settles_the_result(client: AsyncClient) -> Non
     assert (
         await client.put(k, headers=s.teacher, json={"subject": failed[0], "marks": 50})
     ).status_code == 403
-    again = (await client.put(k, headers=s.owner, json={"subject": failed[0], "marks": 20})).json()
-    assert again["result"] == "fail"
-    good = (await client.put(k, headers=s.owner, json={"subject": failed[0], "marks": 45})).json()
+    # a recorded mark waits for a second person before it counts
+    first = await client.put(
+        k, headers=s.owner, json={"subject": failed[0], "marks": 20, "max_marks": 80}
+    )
+    assert first.json()["result"] == "supplementary"
+    assert first.json()["entry"]["status"] == "entered"
+    # the theory paper again, out of 80; the 5 of 20 internal marks stay: 28 + 5 = 33%
+    fixed = await client.put(
+        k, headers=s.owner, json={"subject": failed[0], "marks": 28, "max_marks": 80}
+    )
+    assert fixed.json()["result"] == "supplementary"
+    ok_url = f"{k}/{failed[0]}/approve"
+    own = await client.post(ok_url, headers=s.owner)
+    assert own.json()["error"]["code"] == "exams.self_approve"
+    good = (await client.post(ok_url, headers=s.class_teacher)).json()
     assert good["result"] == "supp_passed"
     sub = next(x for x in good["subjects"] if x["subject"] == failed[0])
-    assert sub["supplementary"] == {"percent": "45.00", "passed": True, "absent": False}
+    assert sub["supplementary"] == {"percent": "33.00", "passed": True, "absent": False}
     assert sub["passed"] is False  # the first attempt stays as it was
+    late = await client.put(k, headers=s.owner, json={"subject": failed[0], "marks": 10})
+    assert late.json()["error"]["code"] == "exams.supp_approved"
     listed = (await client.get(f"{u}/supplementary", headers=s.owner)).json()["items"]
-    assert listed[0]["entries"][failed[0]]["marks"] == "45.00"
+    assert listed[0]["entries"][failed[0]]["marks"] == "28.00"
+    assert listed[0]["entries"][failed[0]]["status"] == "approved"
+    ev = await client.get(
+        "/api/v1/audit/events",
+        headers=s.owner,
+        params={"target_type": "student", "target_id": kid},
+    )
+    assert "exams.supplementary.approved" in {e["action"] for e in ev.json()["items"]}
     pdf = await client.get(f"{u}/students/{kid}/report-card.pdf", headers=s.owner)
     assert pdf.content.startswith(b"%PDF")
     xl = await client.get(f"{u}/export", headers=s.owner, params={"format": "xlsx"})
