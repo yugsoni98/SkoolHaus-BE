@@ -13,7 +13,8 @@ make seed        # two sample organisations
 
 ## The whole system in Docker (API, worker, beat, backups and web app)
 
-With the frontend repo checked out next to this one (or `WEB_DIR` pointing at it):
+With the frontend repo checked out next to this one as `SkoolHaus-FE` (or `WEB_DIR` pointing
+at it, for example `WEB_DIR=../my-web-folder`):
 
 ```bash
 docker compose -f docker-compose.full.yml up --build
