@@ -144,7 +144,7 @@ async def add_section(
                 "Streams are for classes 11 and 12", code="academic.stream_grade"
             )
     display = values.pop("display_name", None) or {
-        lang: f"{n} {values['name']}" for lang, n in cls.name.items()
+        lang: f"{n} {values['name']}" for lang, n in (cls.name or {}).items()
     }
     row = Section(
         id=uuid7(),

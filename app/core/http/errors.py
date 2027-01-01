@@ -5,6 +5,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DataError, DBAPIError, IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.logging import get_logger
@@ -112,6 +113,31 @@ def install_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             error_body(code, str(exc.detail), {}, request), status_code=exc.status_code
         )
+
+    @app.exception_handler(DBAPIError)
+    async def _database(request: Request, exc: DBAPIError) -> JSONResponse:
+        """A value the database refused (out of range, not a date, a duplicate the route
+        didn't check for) is the request's fault, not a server error. Each route should
+        check its own input first; this keeps a missed case from becoming a 500, and the
+        log line says which route to fix."""
+        from app.core.http.middleware import route_template
+
+        if isinstance(exc, IntegrityError):
+            status, code, message = (
+                409,
+                "record.conflict",
+                "This conflicts with a record that already exists",
+            )
+        elif isinstance(exc, DataError):
+            status, code, message = 422, "request.invalid", "A value in the request is not valid"
+        else:
+            return await _unhandled(request, exc)
+        log.warning(
+            "database_refused_request",
+            error_type=type(exc.orig).__name__ if exc.orig is not None else type(exc).__name__,
+            route=route_template(request.scope) or request.url.path,
+        )
+        return JSONResponse(error_body(code, message, {}, request), status_code=status)
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:

@@ -10,10 +10,11 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.core.config import Settings, get_settings
 from app.core.db.engine import check_database, check_migrations_at_head
-from app.core.http import health, metrics
+from app.core.http import health, metrics, openapi_statuses
 from app.core.http.errors import install_error_handlers
 from app.core.http.etag import ETagMiddleware
 from app.core.http.middleware import RequestContextMiddleware
+from app.core.http.text_guard import NullCharacterGuard
 from app.core.logging import configure_logging, get_logger
 from app.core.modules.registry import ModuleRegistry, discover
 from app.core.redis import check_redis
@@ -58,6 +59,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None if settings.is_deployed else "/openapi.json",
         redoc_url=None,
     )
+    # Innermost: refuse text the database can't store before any route reads the request.
+    app.add_middleware(NullCharacterGuard)
     app.add_middleware(ETagMiddleware)
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(
@@ -95,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from app.core.http.guards import check_routes
 
     check_routes(app)
+    openapi_statuses.install(app)
     setup_telemetry(app, settings)
     return app
 

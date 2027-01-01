@@ -85,7 +85,7 @@ async def register_push(body: PushIn, actor: CurrentActor, db: TenantDB) -> dict
     )
     await db.execute(
         ins.on_conflict_do_update(
-            index_elements=["token_hash"],
+            index_elements=["org_id", "token_hash"],
             set_={
                 "account_id": actor.account_id,
                 "last_seen": datetime.now(UTC),

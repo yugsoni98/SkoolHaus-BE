@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
@@ -295,8 +295,8 @@ async def list_messages(
     actor: CurrentActor,
     db: TenantDB,
     student_id: uuid.UUID | None = None,
-    status: str | None = None,
-    limit: int = 100,
+    status: str | None = Query(None, max_length=20),
+    limit: int = Query(100, ge=1, le=500),
 ) -> dict[str, object]:
     _school(actor, MSG, school_id)
     stmt = select(Message).where(Message.school_id == school_id)
@@ -314,7 +314,7 @@ async def usage(
     request: Request,
     actor: CurrentActor,
     db: TenantDB,
-    month: str | None = None,
+    month: str | None = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
 ) -> dict[str, Any]:
     _school(actor, USE, school_id)
     now = datetime.now(sender.IST)

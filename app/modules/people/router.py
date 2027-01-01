@@ -143,7 +143,7 @@ async def list_students(
     q: str | None = Query(default=None, max_length=100),
     rte: bool | None = None,
     cursor: str | None = None,
-    limit: int = 50,
+    limit: int = Query(50, ge=1, le=500),
 ) -> dict[str, object]:
     # Two steps, so the plan never depends on fresh table statistics: first the page of
     # student ids, driven by the student table alone, then their names and enrolments.

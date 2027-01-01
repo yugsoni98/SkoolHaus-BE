@@ -174,7 +174,7 @@ async def _tc_fields(db: AsyncSession, student: Student, body: TcIn) -> dict[str
             .order_by(Enrolment.joined_on)
         )
     ).all()
-    first_class = enrolments[0][1].name.get("en") if enrolments else None
+    first_class = (enrolments[0][1].name or {}).get("en") if enrolments else None
     last_e, last_c = enrolments[-1] if enrolments else (None, None)
     subjects: list[str] = []
     if last_c is not None:
@@ -203,7 +203,7 @@ async def _tc_fields(db: AsyncSession, student: Student, body: TcIn) -> dict[str
         "admission_number": student.admission_number,
         "first_admitted_on": student.admission_date.isoformat(),
         "first_admitted_class": first_class,
-        "last_class": last_c.name.get("en") if last_c else None,
+        "last_class": (last_c.name or {}).get("en") if last_c else None,
         "last_result": last_e.result if last_e else None,
         "subjects": subjects,
         "qualified_for_promotion": body.qualified_for_promotion,

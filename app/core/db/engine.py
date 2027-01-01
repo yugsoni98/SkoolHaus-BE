@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import get_settings
+from app.core.db import required as _required  # noqa: F401  (registers the flush guard)
 
 
 @lru_cache

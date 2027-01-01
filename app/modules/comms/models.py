@@ -68,11 +68,13 @@ class Message(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
 
 class PushDevice(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):
     __tablename__ = "push_device"
+    # Per organisation: one phone can be signed in to two trusts and registers in each.
+    __table_args__ = (UniqueConstraint("org_id", "token_hash"),)
 
     account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("user_account.id"), index=True)
     platform: Mapped[str] = mapped_column(String(10))
     token: Mapped[str]
-    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    token_hash: Mapped[str] = mapped_column(String(64))
     last_seen: Mapped[datetime]
 
 
