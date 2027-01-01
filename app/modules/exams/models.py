@@ -67,6 +67,8 @@ class MarkSheet(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     submitted_at: Mapped[datetime | None] = mapped_column(default=None)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
     approved_at: Mapped[datetime | None] = mapped_column(default=None)
+    # everyone who entered or changed a mark here; none of them approves the sheet
+    editors: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"), default=list)
 
 
 class MarkEntry(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
@@ -126,3 +128,8 @@ class SupplementaryMark(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base)
     marks: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), default=None)
     max_marks: Mapped[Decimal] = mapped_column(Numeric(6, 2))
     absent: Mapped[bool] = mapped_column(default=False)
+    # entered, then approved by someone who didn't enter it; only approved marks count
+    status: Mapped[str] = mapped_column(String(10), default="entered")
+    editors: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"), default=list)
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    approved_at: Mapped[datetime | None] = mapped_column(default=None)

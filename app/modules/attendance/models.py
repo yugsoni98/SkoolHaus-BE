@@ -25,6 +25,10 @@ class AttendanceSession(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base)
     taken_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
     taken_at: Mapped[datetime]
     version: Mapped[int] = mapped_column(default=1)
+    # a voided register stays on record but counts nowhere
+    voided_at: Mapped[datetime | None] = mapped_column(default=None)
+    voided_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    void_reason: Mapped[str | None] = mapped_column(String(300), default=None)
 
 
 class AttendanceMark(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):

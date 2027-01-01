@@ -376,6 +376,8 @@ async def save_marks(
                 "updated_by": actor_id,
             }
         )
+    if values and actor_id is not None and str(actor_id) not in (sheet.editors or []):
+        sheet.editors = [*(sheet.editors or []), str(actor_id)]
     if values:
         ins = insert(MarkEntry).values(values)
         await db.execute(
@@ -413,19 +415,50 @@ async def submit(
     return sheet
 
 
+async def entered_by(db: AsyncSession, sheet: MarkSheet) -> set[uuid.UUID]:
+    """Everyone who entered, changed or submitted marks on the sheet."""
+    out = {uuid.UUID(str(x)) for x in (sheet.editors or [])}
+    for c, u in (
+        await db.execute(
+            select(MarkEntry.created_by, MarkEntry.updated_by).where(MarkEntry.sheet_id == sheet.id)
+        )
+    ).all():
+        out |= {x for x in (c, u) if x is not None}
+    if sheet.submitted_by is not None:
+        out.add(sheet.submitted_by)
+    return out
+
+
 async def approve(db: AsyncSession, sheet: MarkSheet, actor_id: uuid.UUID | None) -> MarkSheet:
     if sheet.status != "submitted":
         raise Conflict("Only a submitted sheet can be approved", code="exams.not_submitted")
-    if actor_id is not None and actor_id == sheet.submitted_by:
-        raise Forbidden("Someone else approves the marks you entered", code="exams.self_approve")
+    if actor_id is not None and actor_id in await entered_by(db, sheet):
+        raise Forbidden(
+            "Someone who didn't enter or submit these marks approves them",
+            code="exams.self_approve",
+        )
     sheet.status, sheet.approved_by, sheet.approved_at = "approved", actor_id, datetime.now(UTC)
     await audit(db, "exams.sheet.approved", target_type="mark_sheet", target_id=sheet.id)
     return sheet
 
 
+def not_published(plan: AssessmentPlan, what: str) -> None:
+    """Published results change only after someone unpublishes them, so parents never see
+    a half-worked result."""
+    if plan.published_at is not None:
+        raise Conflict(
+            f"Results are published; unpublish them first to {what}",
+            code="exams.published",
+        )
+
+
 async def reopen(db: AsyncSession, sheet: MarkSheet, reason: str) -> MarkSheet:
     if sheet.status == "open":
         raise Conflict("This sheet is already open", code="exams.sheet_open")
+    comp = await db.get(AssessmentComponent, sheet.component_id)
+    plan = await db.get(AssessmentPlan, comp.plan_id) if comp else None
+    if plan is not None:
+        not_published(plan, "reopen marks")
     before = sheet.status
     sheet.status, sheet.approved_by, sheet.approved_at = "open", None, None
     await audit(
@@ -442,8 +475,17 @@ async def reopen(db: AsyncSession, sheet: MarkSheet, reason: str) -> MarkSheet:
 
 
 async def compute(
-    db: AsyncSession, plan: AssessmentPlan, sections: list[Section], on: date
+    db: AsyncSession,
+    plan: AssessmentPlan,
+    sections: list[Section],
+    on: date,
+    only: uuid.UUID | None = None,
 ) -> dict[str, int]:
+    """Works the results out from approved sheets and approved supplementary marks. On a
+    published plan only one pupil's result may be worked out again, when a supplementary
+    mark of theirs is approved; anything else waits until the plan is unpublished."""
+    if only is None:
+        not_published(plan, "work the results out again")
     comps = await components(db, plan.id)
     ecomps = [engine.Comp(c.code, c.kind, c.max_marks, c.weight) for c in comps]
     scale = await db.get(GradeScale, plan.scale_id)
@@ -453,7 +495,11 @@ async def compute(
     codes = {s.id: s.code for s in (await db.execute(select(Subject))).scalars()}
     supp: dict[uuid.UUID, dict[str, tuple[Decimal | None, Decimal, bool]]] = {}
     for m in (
-        await db.execute(select(SupplementaryMark).where(SupplementaryMark.plan_id == plan.id))
+        await db.execute(
+            select(SupplementaryMark).where(
+                SupplementaryMark.plan_id == plan.id, SupplementaryMark.status == "approved"
+            )
+        )
     ).scalars():
         supp.setdefault(m.student_id, {})[m.subject] = (m.marks, m.max_marks, m.absent)
     counts: dict[str, int] = {}
@@ -485,7 +531,10 @@ async def compute(
             ).scalars():
                 entries[(e.sheet_id, e.student_id)] = e
         for st, _, en in people:
+            if only is not None and st.id != only:
+                continue
             subs = []
+            all_marks: dict[str, dict[str, engine.Mark | None]] = {}
             mine = {ln.subject_id for ln in lines if takes(ln, en, chosen.get(en.id, set()))}
             for sub in sorted(mine, key=lambda x: codes.get(x, "?")):
                 marks: dict[str, engine.Mark | None] = {}
@@ -493,6 +542,7 @@ async def compute(
                     sh = sheets.get((c.id, sub))
                     ent = entries.get((sh.id, st.id)) if sh and sh.status == "approved" else None
                     marks[c.code] = engine.Mark(ent.marks, ent.absent, ent.exempt) if ent else None
+                all_marks[codes.get(sub, "?")] = marks
                 subs.append(
                     engine.subject_result(
                         codes.get(sub, "?"),
@@ -513,12 +563,25 @@ async def compute(
                     "passed": s.passed,
                     "parts": s.parts,
                     "missing": s.missing,
+                    **({"exempt": True} if s.exempt else {}),
                 }
                 for s in subs
             ]
-            result = engine.after_supplementary(
-                subject_rows, result, supp.get(st.id, {}), plan.pass_percent
-            )
+            outcomes = {
+                subject: engine.with_supplementary(
+                    ecomps,
+                    all_marks.get(subject, {}),
+                    m,
+                    mx,
+                    ab,
+                    plan.best_of,
+                    scale.bands,
+                    plan.pass_percent,
+                    plan.pass_each_kind,
+                )
+                for subject, (m, mx, ab) in supp.get(st.id, {}).items()
+            }
+            result = engine.after_supplementary(subject_rows, result, outcomes)
             row = {
                 "subjects": subject_rows,
                 "percent": pct,
@@ -575,6 +638,38 @@ async def publish(db: AsyncSession, plan: AssessmentPlan, actor_id: uuid.UUID | 
     return len(rows)
 
 
+async def unpublish(
+    db: AsyncSession, plan: AssessmentPlan, reason: str, actor_id: uuid.UUID | None
+) -> int:
+    """Takes published results back, so marks can be corrected and worked out again.
+    Families stop seeing them until they are published again."""
+    from sqlalchemy import update
+
+    if plan.published_at is None:
+        raise Conflict("These results aren't published", code="exams.not_published")
+    res = await db.execute(
+        update(ExamResult)
+        .where(ExamResult.plan_id == plan.id, ExamResult.published.is_(True))
+        .values(published=False)
+    )
+    plan.published_at = None
+    plan.updated_by = actor_id
+    n = res.rowcount or 0  # type: ignore[attr-defined]
+    await emit(
+        db,
+        "exams.results.unpublished",
+        {"plan_id": str(plan.id), "school_id": str(plan.school_id)},
+    )
+    await audit(
+        db,
+        "exams.results.unpublished",
+        target_type="assessment_plan",
+        target_id=plan.id,
+        changes={"results": n, "reason": reason},
+    )
+    return n
+
+
 def result_out(r: ExamResult) -> dict[str, Any]:
     return {
         "student_id": str(r.student_id),
@@ -601,6 +696,8 @@ RESULT_TEXT = {
 
 
 def _subject_note(s: dict[str, Any]) -> str:
+    if s.get("exempt"):
+        return ""
     sup = s.get("supplementary")
     if sup:
         return (
@@ -630,14 +727,12 @@ async def report_card(db: AsyncSession, plan: AssessmentPlan, r: ExamResult) -> 
     ]
     for s in r.subjects:
         parts = ", ".join(f"{k} {v}" for k, v in (s.get("parts") or {}).items())
-        lines.append(
-            (
-                f"{s['subject']}:  {s.get('percent') or '-'}%  grade {s.get('grade') or '-'}"
-                f"{_subject_note(s)}   [{parts}]",
-                10,
-                False,
-            )
+        score = (
+            "Exempt"
+            if s.get("exempt")
+            else f"{s.get('percent') or '-'}%  grade {s.get('grade') or '-'}"
         )
+        lines.append((f"{s['subject']}:  {score}{_subject_note(s)}   [{parts}]", 10, False))
     lines += [
         ("", 6, False),
         (
@@ -741,7 +836,7 @@ async def export_table(
                     board_codes.get(s["subject"], s["subject"]),
                     *[parts.get(c.code, "") or "" for c in comps],
                     s.get("percent") or "",
-                    s.get("grade") or "",
+                    "Exempt" if s.get("exempt") else s.get("grade") or "",
                     r.result,
                 ]
             )

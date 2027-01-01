@@ -9,7 +9,9 @@ use the rounded whole percent, so a 32.5 is a D and a pass, never a D and a fail
 subject is passed at the plan's pass percent, and also in each kind (theory,
 practical, internal) where the plan asks. Failing in up to the supplementary limit gives
 "supplementary", more gives "fail". Any mark missing, or a sheet not yet approved, gives
-"incomplete" with what is missing."""
+"incomplete" with what is missing. A pupil exempt in every component of a subject (a
+pupil excused from the third language) gets "exempt" in that subject, which is left out
+of the average and the failure count."""
 
 import itertools
 from dataclasses import dataclass, field
@@ -43,6 +45,7 @@ class SubjectResult:
     passed: bool | None
     parts: dict[str, Any] = field(default_factory=dict)
     missing: list[str] = field(default_factory=list)
+    exempt: bool = False
 
 
 def r2(x: Decimal) -> Decimal:
@@ -159,8 +162,8 @@ def subject_result(
         gw = Decimal(str(g["weight"]))
         got += sum(best, D0) / len(best) * gw
         weight += gw
-    if weight == 0:
-        return SubjectResult(subject, None, None, None, parts, ["all components exempt"])
+    if weight == 0:  # nothing left to count: the pupil is exempt from the subject
+        return SubjectResult(subject, None, None, None, parts, exempt=True)
     percent = r2(got / weight * D100)
     passed = whole(percent) >= pass_percent
     if pass_each_kind and passed:
@@ -180,10 +183,11 @@ def overall(
     subjects: list[SubjectResult], bands: list[dict[str, Any]], supplementary_max: int
 ) -> tuple[Decimal | None, str | None, str, list[str]]:
     missing = [f"{s.subject}: {', '.join(s.missing)}" for s in subjects if s.missing]
-    if missing or not subjects:
+    counted = [s for s in subjects if not s.exempt]
+    if missing or not counted:
         return None, None, "incomplete", missing or ["no subjects"]
-    pct = r2(sum((s.percent or D0 for s in subjects), D0) / len(subjects))
-    failed = sum(1 for s in subjects if not s.passed)
+    pct = r2(sum((s.percent or D0 for s in counted), D0) / len(counted))
+    failed = sum(1 for s in counted if not s.passed)
     result = "pass" if failed == 0 else ("supplementary" if failed <= supplementary_max else "fail")
     return pct, grade_for(pct, bands), result, []
 
@@ -200,27 +204,55 @@ CBSE_BANDS = [
 ]
 
 
+def with_supplementary(
+    comps: list[Comp],
+    marks: dict[str, Mark | None],
+    supp_marks: Decimal | None,
+    supp_max: Decimal,
+    absent: bool,
+    best_of: list[dict[str, Any]],
+    bands: list[dict[str, Any]],
+    pass_percent: Decimal,
+    pass_each_kind: bool,
+) -> tuple[Decimal, bool, bool]:
+    """A subject worked out again after a supplementary exam. The exam replaces the
+    theory: each theory component gets the supplementary share of its own maximum, and
+    the practical and internal marks the pupil already has stay. So under CBSE 25 of 80 in
+    theory with 18 of 20 internal is 43% and a pass. A plan with no theory component has
+    the whole subject replaced. Absent from the supplementary exam is a fail."""
+    if absent or supp_marks is None:
+        return D0, False, True
+    share = min(supp_marks, supp_max) / supp_max
+    theory = {c.code for c in comps if c.kind == "theory"} or {c.code for c in comps}
+    again: dict[str, Mark | None] = dict(marks)
+    for c in comps:
+        if c.code in theory:
+            again[c.code] = Mark(r2(share * c.max_marks))
+    got = subject_result("", comps, again, best_of, bands, pass_percent, pass_each_kind)
+    if got.percent is None:
+        return D0, False, False
+    return got.percent, bool(got.passed), False
+
+
 def after_supplementary(
     subjects: list[dict[str, Any]],
     result: str,
-    supp: dict[str, tuple[Decimal | None, Decimal, bool]],
-    pass_percent: Decimal,
+    outcomes: dict[str, tuple[Decimal, bool, bool]],
 ) -> str:
-    """Adds each supplementary exam to its subject and settles the result: every failed
-    subject passed gives "supp_passed", any failed again gives "fail", and with some still to
-    sit the result stays "supplementary". A pass keeps the first attempt's percent and grade,
-    as boards print it, with the supplementary marks beside them."""
-    if result != "supplementary" or not supp:
+    """Adds each supplementary exam (subject: percent, passed, absent) to its subject and
+    settles the result: every failed subject passed gives "supp_passed", any failed again
+    gives "fail", and with some still to sit the result stays "supplementary". A pass
+    keeps the first attempt's percent and grade, as boards print it, with the
+    supplementary result beside them."""
+    if result != "supplementary" or not outcomes:
         return result
-    failed = [s for s in subjects if not s.get("passed")]
+    failed = [s for s in subjects if not s.get("passed") and not s.get("exempt")]
     done = 0
     for s in failed:
-        entry = supp.get(s["subject"])
+        entry = outcomes.get(s["subject"])
         if entry is None:
             continue
-        marks, max_marks, absent = entry
-        pct = D0 if absent or marks is None else r2(min(marks, max_marks) / max_marks * D100)
-        ok = not absent and whole(pct) >= pass_percent
+        pct, ok, absent = entry
         s["supplementary"] = {"percent": str(pct), "passed": ok, "absent": absent}
         if not ok:
             return "fail"

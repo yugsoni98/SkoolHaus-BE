@@ -42,6 +42,10 @@ class Timetable(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     generated_at: Mapped[datetime | None] = mapped_column(default=None)
     unplaced: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
     published_at: Mapped[datetime | None] = mapped_column(default=None)
+    # a draft copy of a published timetable, where changes wait until it is published
+    based_on_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("timetable.id", ondelete="SET NULL"), default=None
+    )
 
 
 class TimetableSlot(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
