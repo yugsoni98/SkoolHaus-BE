@@ -85,10 +85,8 @@ async def my_report_card(
         school_id=plan.school_id,
         plan_id=plan.id,
     )
-    from app.modules.platform import settings_store
-
-    att = await settings_store.read(
-        db, request.app.state.registry, actor.org_id, plan.school_id, "attendance"
+    att = await service.attendance_rules(
+        db, request.app.state.registry, actor.org_id, plan.school_id
     )
     return Response(
         await service.report_card(db, plan, r, att),

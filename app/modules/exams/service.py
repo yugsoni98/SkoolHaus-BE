@@ -994,6 +994,20 @@ RESULT_TEXT = {
 }
 
 
+async def attendance_rules(
+    db: AsyncSession, registry: Any, org_id: uuid.UUID, school_id: uuid.UUID
+) -> "AttendanceSettings | None":
+    from app.modules.platform import settings_store
+
+    try:
+        rules: AttendanceSettings = await settings_store.read(
+            db, registry, org_id, school_id, "attendance"
+        )
+    except NotFound:  # attendance isn't part of this deployment
+        return None
+    return rules
+
+
 def _subject_note(s: dict[str, Any]) -> str:
     if s.get("exempt"):
         return ""

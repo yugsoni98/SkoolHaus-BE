@@ -96,9 +96,9 @@ async def exam_rules(
 async def attendance_rules(
     request: Request, db: TenantDB, org_id: uuid.UUID, school_id: uuid.UUID
 ) -> Any:
-    return await settings_store.read(
-        db, request.app.state.registry, org_id, school_id, "attendance"
-    )
+    """The school's attendance rules for the report card; none where attendance isn't
+    part of this deployment."""
+    return await service.attendance_rules(db, request.app.state.registry, org_id, school_id)
 
 
 async def _day(db: TenantDB, comp: AssessmentComponent) -> date:
