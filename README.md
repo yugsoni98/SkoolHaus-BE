@@ -21,8 +21,9 @@ docker compose -f docker-compose.full.yml up --build
 
 Open http://localhost:8080. Migrations run first, then the API, the worker and the web app,
 which passes `/api` to the API so both share one address. The passwords in that file are
-local ones; a real server needs `APP_ENV=production`, a real `SECRET_KEY`, a JWT key and
-its own database passwords.
+local ones; a real server needs `APP_ENV=production`, a real `SECRET_KEY`, a JWT key,
+`IDENTITY_ENCRYPTION_KEY` and `TOTP_ENCRYPTION_KEY` (each its own secret; to rotate one,
+put the new key first and keep the old one after a comma) and its own database passwords.
 
 ### Trying it on your own computer
 

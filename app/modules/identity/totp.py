@@ -1,30 +1,31 @@
 """Authenticator-app codes (TOTP, RFC 6238): 30-second steps, one step of drift, each code once."""
 
-import base64
-import hashlib
 import time
 from datetime import UTC, datetime
 
 import pyotp
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import InvalidToken, MultiFernet
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.crypto import multi_fernet
 from app.modules.identity.models import Credential
 
 ISSUER = "SkoolHaus"
 
 
-def _fernet() -> Fernet:
-    s = get_settings()
-    material = s.totp_encryption_key or s.secret_key
-    key = base64.urlsafe_b64encode(hashlib.sha256(f"totp:{material}".encode()).digest())
-    return Fernet(key)
+def _fernet() -> MultiFernet:
+    return multi_fernet("totp", get_settings().totp_encryption_key)
 
 
 def encrypt_secret(secret: str) -> str:
     return _fernet().encrypt(secret.encode()).decode()
+
+
+def reencrypt_secret(token: str) -> str:
+    """The same secret under the newest key."""
+    return _fernet().rotate(token.encode()).decode()
 
 
 def decrypt_secret(token: str) -> str:

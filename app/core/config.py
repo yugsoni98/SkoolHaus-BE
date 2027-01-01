@@ -61,9 +61,12 @@ class Settings(BaseSettings):
     operator_token_minutes: int = 30
     platform_ops_ip_allowlist: list[str] = []  # CIDRs; required in production
     access_token_minutes: int = 15
-    totp_encryption_key: str = ""
+    # Encryption keys: one key, or several separated by commas, newest first. Data is
+    # written with the first and read with any, so a new key goes in front and the old one
+    # stays until everything has been re-encrypted. Required outside local and test.
+    totp_encryption_key: str = ""  # authenticator secrets
     # People (B3)
-    identity_encryption_key: str = ""  # Aadhaar and other government numbers
+    identity_encryption_key: str = ""  # Aadhaar, gateway and message provider secrets
     files_dir: str = ".files"  # local object storage in development
     files_max_bytes: int = 5 * 1024 * 1024
     file_link_seconds: int = 300
@@ -89,7 +92,27 @@ class Settings(BaseSettings):
                 self.log_json = True
         if self.app_env == "production" and not self.platform_ops_ip_allowlist:
             raise ValueError("PLATFORM_OPS_IP_ALLOWLIST must list the support office networks")
+        if self.is_deployed:
+            self._check_encryption_keys()
         return self
+
+    def _check_encryption_keys(self) -> None:
+        """Separate, real keys for stored secrets, never SECRET_KEY: rotating SECRET_KEY
+        must not make Aadhaar numbers or authenticator secrets unreadable."""
+        newest: dict[str, str] = {}
+        for name in ("identity_encryption_key", "totp_encryption_key"):
+            keys = [k.strip() for k in getattr(self, name).split(",") if k.strip()]
+            env = name.upper()
+            if not keys:
+                raise ValueError(f"{env} must be set outside local and test")
+            first = keys[0]
+            if len(first) < 32 or any(m in first.lower() for m in _PLACEHOLDER_MARKERS):
+                raise ValueError(f"{env} must be a real secret of at least 32 characters")
+            if first == self.secret_key:
+                raise ValueError(f"{env} must not be the same as SECRET_KEY")
+            newest[name] = first
+        if newest["identity_encryption_key"] == newest["totp_encryption_key"]:
+            raise ValueError("IDENTITY_ENCRYPTION_KEY and TOTP_ENCRYPTION_KEY must differ")
 
 
 @lru_cache

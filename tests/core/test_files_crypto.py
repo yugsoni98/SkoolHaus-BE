@@ -4,7 +4,13 @@ import uuid
 import pytest
 from httpx import AsyncClient
 
-from app.core.crypto import clean_aadhaar, decrypt_field, encrypt_field, mask_aadhaar
+from app.core.crypto import (
+    clean_aadhaar,
+    decrypt_field,
+    encrypt_field,
+    mask_aadhaar,
+    reencrypt_field,
+)
 from app.core.db.session import unit_of_work
 from app.core.db.tenant import apply_tenant
 from app.core.files import storage
@@ -26,6 +32,45 @@ def test_aadhaar_checks_and_masks() -> None:
     with pytest.raises(ValueError, match="decrypt"):
         decrypt_field(token, purpose="other")
     assert mask_aadhaar("0124") == "XXXX XXXX 0124"
+
+
+def test_data_written_with_an_old_key_reads_after_rotation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core import config
+    from app.modules.identity import totp
+
+    base = config.get_settings()
+
+    def use(identity: str, totp_keys: str) -> None:
+        s = base.model_copy(
+            update={"identity_encryption_key": identity, "totp_encryption_key": totp_keys}
+        )
+        monkeypatch.setattr("app.core.crypto.get_settings", lambda: s)
+        monkeypatch.setattr("app.modules.identity.totp.get_settings", lambda: s)
+
+    old, new = "o" * 44, "n" * 44
+    use(old, old + "-totp")
+    token = encrypt_field("234567890124")
+    secret = totp.encrypt_secret("JBSWY3DPEHPK3PXP")
+    use(f"{new},{old}", f"{new}-totp,{old}-totp")  # the new key in front, the old one kept
+    assert decrypt_field(token) == "234567890124"
+    assert totp.decrypt_secret(secret) == "JBSWY3DPEHPK3PXP"
+    moved, moved_secret = reencrypt_field(token), totp.reencrypt_secret(secret)
+    use(new, f"{new}-totp")  # once everything is moved, the old key can go
+    assert decrypt_field(moved) == "234567890124"
+    assert totp.decrypt_secret(moved_secret) == "JBSWY3DPEHPK3PXP"
+    with pytest.raises(ValueError, match="decrypt"):
+        decrypt_field(token)
+    # Never SECRET_KEY once keys are set: a new SECRET_KEY leaves the data readable.
+    use(new, f"{new}-totp")
+    monkeypatch.setattr(
+        "app.core.crypto.get_settings",
+        lambda: base.model_copy(
+            update={"identity_encryption_key": new, "secret_key": "another" * 8}
+        ),
+    )
+    assert decrypt_field(moved) == "234567890124"
 
 
 def test_sniff_by_bytes_not_name() -> None:

@@ -7,7 +7,8 @@
 # Then open http://localhost:8080. The web app passes /api to the API, so both share one
 # address and sign-in cookies just work. This is for trying SkoolHaus out and for demos:
 # APP_ENV stays "local", and the passwords below are local ones. A real server needs
-# APP_ENV=production with a real SECRET_KEY, JWT key and database passwords.
+# APP_ENV=production with a real SECRET_KEY, JWT key, IDENTITY_ENCRYPTION_KEY,
+# TOTP_ENCRYPTION_KEY and database passwords.
 
 x-api-env: &api-env
   APP_ENV: ${APP_ENV:-local}
@@ -16,6 +17,8 @@ x-api-env: &api-env
   REDIS_URL: redis://redis:6379/0
   CELERY_BROKER_URL: redis://redis:6379/1
   SECRET_KEY: ${SECRET_KEY:-local-dev-only-secret-key-change-me-0000000000000000}
+  IDENTITY_ENCRYPTION_KEY: ${IDENTITY_ENCRYPTION_KEY:-}
+  TOTP_ENCRYPTION_KEY: ${TOTP_ENCRYPTION_KEY:-}
   CORS_ORIGINS: '["http://localhost:8080"]'
   LOG_JSON: "true"
 
