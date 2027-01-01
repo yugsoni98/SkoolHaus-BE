@@ -52,6 +52,16 @@ class EnrolmentIn(BaseModel):
     exception_reason: str | None = Field(default=None, min_length=10, max_length=300)
 
 
+class ExistingCheck(BaseModel):
+    """What the admission knows that can find the same child on record: guardian phones
+    and the child's Aadhaar, PEN or APAAR ID. Used only for the check, never stored."""
+
+    phones: list[str] = Field(default=[], max_length=6)
+    aadhaar: str | None = Field(default=None, max_length=20)
+    pen: str | None = Field(default=None, max_length=20)
+    apaar_id: str | None = Field(default=None, max_length=12)
+
+
 class StudentIn(StudentProfile):
     school_id: uuid.UUID
     first_name: str = Field(min_length=1, max_length=100)
@@ -62,6 +72,21 @@ class StudentIn(StudentProfile):
     admission_date: date | None = None
     admission_number: str | None = Field(default=None, max_length=40)
     enrolment: EnrolmentIn | None = None
+    existing_check: ExistingCheck | None = None
+    # A new record although it looks like a pupil on record; kept in the audit log.
+    create_anyway_reason: str | None = Field(default=None, min_length=10, max_length=300)
+
+
+class MatchIn(ExistingCheck):
+    school_id: uuid.UUID
+    first_name: str = Field(min_length=1, max_length=100)
+    last_name: str | None = Field(default=None, max_length=100)
+    birth_date: date | None = None
+
+
+class ReadmitIn(BaseModel):
+    enrolment: EnrolmentIn
+    reason: str | None = Field(default=None, max_length=300)
 
 
 class StudentPatch(StudentProfile):

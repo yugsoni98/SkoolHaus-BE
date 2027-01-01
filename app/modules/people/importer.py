@@ -4,13 +4,14 @@ registers write them).
 
 A row whose admission number is already a pupil of the school updates that pupil, so the
 student list can be downloaded, corrected and brought back. The check walks the same steps
-as the save (seats, roll numbers, guardians), so a file the check passes saves."""
+as the save (seats, closed classes and sections, roll numbers, guardians), so a file the
+check passes saves."""
 
 import csv
 import io
 import re
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -34,7 +35,13 @@ from app.modules.people.schemas import (
     StudentPatch,
 )
 from app.modules.people.settings import PeopleSettings
-from app.modules.people.students import change_enrolment, create, enrol, update
+from app.modules.people.students import (
+    change_enrolment,
+    closed_problem,
+    create,
+    enrol,
+    update,
+)
 
 MAX_ROWS = 5000
 REQUIRED = {"first_name", "birth_date", "gender", "class", "section"}
@@ -111,11 +118,27 @@ def section_key(raw: str) -> str:
     return t.upper()
 
 
+EXCEL_EPOCH = date(1899, 12, 30)  # day 0 of Excel's date numbers (after its 1900 leap bug)
+
+
 def parse_date(raw: str) -> date:
+    """2014-05-10, 10-05-2014, 10/05/2014 or 10.05.2014; a date and time as a spreadsheet
+    writes it (2014-05-10 00:00:00); or Excel's own date number (41769, or 41769.5 with a
+    time), which is what a date cell holds when the sheet saves it as a plain number."""
     raw = raw.strip()
     m = re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", raw)
     if m:
         return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+    m = re.fullmatch(r"(\d{1,5})(\.\d+)?", raw)
+    if m:
+        serial = int(m.group(1))
+        # 1 January 1920 to 31 December 2100: a date number, never a year or a day count
+        if 7306 <= serial <= 73415:
+            return EXCEL_EPOCH + timedelta(days=serial)
+        raise ValueError("not a date")
+    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})[T ]\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?", raw)
+    if m:
+        return date.fromisoformat(m.group(1))
     return date.fromisoformat(raw)
 
 
@@ -319,7 +342,11 @@ async def check(
             if leaves and place is not None and place.status == "active":
                 seats[place.section_id] -= 1
             elif after is not None and after != before:
-                if seats.get(after, 0) >= section.hard_limit:
+                assert cls is not None
+                closed = closed_problem(section, cls)
+                if closed:
+                    problems.append(f"{closed} ({row['class']} {raw_section})")
+                elif seats.get(after, 0) >= section.hard_limit:
                     problems.append(
                         f"section {section.name} of {row['class']} is full "
                         f"({section.hard_limit} students)"

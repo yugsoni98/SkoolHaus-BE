@@ -208,3 +208,64 @@ async def test_future_leaving_date_is_met_by_the_hourly_job(client: AsyncClient)
     finally:
         await engine.dispose()
     assert (await client.get("/api/v1/me", headers=h)).status_code == 401
+
+
+async def test_a_leaver_who_is_a_parent_keeps_parent_access(client: AsyncClient) -> None:
+    from sqlalchemy import text
+
+    from app.core.db.session import unit_of_work
+    from app.core.db.tenant import apply_tenant
+    from tests.people_helpers import add_student
+
+    setup, owner, _, secs = await school_year(client)
+    t = await make_member(setup, "class_teacher", "sections")
+    async with unit_of_work() as db:
+        await apply_tenant(db, setup.org_id)
+        phone = (
+            await db.execute(
+                text("SELECT identifier FROM login_identity WHERE account_id = :a"), {"a": t}
+            )
+        ).scalar_one()
+    prof = (
+        await client.post(
+            f"{P}/staff",
+            headers=owner,
+            json={
+                "account_id": str(t),
+                "designation": "TGT",
+                "main_school_id": str(setup.jaipur),
+                "joined_on": "2024-07-01",
+            },
+        )
+    ).json()
+    kid = await add_student(client, owner, setup.jaipur, secs["Class 6 A"]["id"])
+    links = (
+        await client.post(
+            f"{P}/students/{kid['id']}/guardians",
+            headers=owner,
+            json={
+                "relation": "mother",
+                "is_primary": True,
+                "guardian": {"first_name": "Member", "phones": [phone]},
+            },
+        )
+    ).json()["items"]
+    gid = links[0]["id"]
+    invited = await client.post(f"{P}/guardians/{gid}/invite", headers=owner)
+    assert invited.json()["account_id"] == str(t), invited.text
+    old = bearer(await token_for(setup.org_id, t))
+    r = await client.post(
+        f"{P}/staff/{prof['id']}/leave",
+        headers=owner,
+        json={"on": str(date.today()), "reason": "Resigned"},
+    )
+    assert r.json()["status"] == "left"
+    assert (await client.get("/api/v1/me", headers=old)).status_code == 401  # signed out
+    h = bearer(await token_for(setup.org_id, t))
+    me = await client.get("/api/v1/me", headers=h)
+    assert me.status_code == 200, me.text
+    assert me.json()["kind"] == "guardian"
+    perms = (await client.get("/api/v1/me/permissions", headers=h)).json()
+    assert perms["roles"] == ["guardian"]
+    children = (await client.get("/api/v1/me/children", headers=h)).json()["items"]
+    assert [c["id"] for c in children] == [kid["id"]]

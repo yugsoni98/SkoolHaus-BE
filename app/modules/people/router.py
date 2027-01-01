@@ -25,6 +25,7 @@ from app.modules.people import (
     guardians,
     importer,
     leaving,
+    matching,
     privacy,
     sheet_export,
     staff,
@@ -55,7 +56,9 @@ from app.modules.people.schemas import (
     LeaveIn,
     LinkIn,
     LinkPatch,
+    MatchIn,
     PromoteIn,
+    ReadmitIn,
     RollNumbersIn,
     StaffIn,
     StaffPatch,
@@ -209,7 +212,52 @@ async def add_student(
     not_during_support(actor)
     await visibility.require_school(actor, S_W, body.school_id)
     settings = await people_settings(request, db, actor, body.school_id)
+    check = body.existing_check
+    matches = await matching.find_existing(
+        db,
+        body.school_id,
+        body.first_name,
+        body.last_name,
+        body.birth_date,
+        check.phones if check else [],
+        check.aadhaar if check else None,
+        check.pen if check else None,
+        check.apaar_id if check else None,
+    )
+    matching.guard(matches, body.create_anyway_reason)
     student, _ = await students.create(db, body, settings, actor.account_id)
+    await matching.record_override(db, student, matches, body.create_anyway_reason)
+    return await _detail(db, actor, student)
+
+
+@router.post("/students/matches", dependencies=[require(S_W)])
+async def find_matches(body: MatchIn, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
+    """Pupils on record who look like a child about to be admitted."""
+    not_during_support(actor)
+    await visibility.require_school(actor, S_W, body.school_id)
+    items = await matching.find_existing(
+        db,
+        body.school_id,
+        body.first_name,
+        body.last_name,
+        body.birth_date,
+        body.phones,
+        body.aadhaar,
+        body.pen,
+        body.apaar_id,
+    )
+    return {"items": items}
+
+
+@router.post("/students/{student_id}/readmit", dependencies=[require(S_W)])
+async def readmit_student(
+    student_id: uuid.UUID, body: ReadmitIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Admit a pupil who left again, on their own record, with a new place."""
+    not_during_support(actor)
+    student = await visibility.get_visible(db, actor, S_W, student_id)
+    await visibility.require_school(actor, S_W, student.school_id)
+    await matching.readmit(db, student, body.enrolment, body.reason, "staff", actor.account_id)
     return await _detail(db, actor, student)
 
 

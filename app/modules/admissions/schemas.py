@@ -66,6 +66,9 @@ class ChildIn(BaseModel):
     social_category: Literal["general", "sc", "st", "obc"] | None = None
     ews: bool | None = None
     cwsn: bool | None = None
+    # From the child's last school; they also find a pupil the school already has.
+    pen: str | None = Field(default=None, pattern=r"^\d{11,20}$")
+    apaar_id: str | None = Field(default=None, pattern=r"^\d{12}$")
 
 
 class ApplicantGuardian(BaseModel):
@@ -118,6 +121,10 @@ class EnrolIn(BaseModel):
     admission_date: date | None = None
     exception_reason: str | None = Field(default=None, min_length=10, max_length=300)
     board_reference: str | None = Field(default=None, max_length=100)
+    # The child is already on record (see the possible_duplicate answer): admit that pupil
+    # again instead of making a new record, or give a reason to make one anyway.
+    link_student_id: uuid.UUID | None = None
+    create_anyway_reason: str | None = Field(default=None, min_length=10, max_length=300)
 
 
 class OtpIn(BaseModel):
