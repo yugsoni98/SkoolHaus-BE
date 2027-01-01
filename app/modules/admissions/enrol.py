@@ -29,7 +29,20 @@ async def enrol(
     board_reference: str | None,
     actor_id: uuid.UUID | None,
 ) -> Student:
-    if app.status != "accepted":
+    # Lock the application first, so two clicks on Admit can't make two students.
+    locked = (
+        await db.execute(
+            select(Application)
+            .where(Application.id == app.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    if locked.status == "enrolled" or locked.student_id is not None:
+        raise Conflict(
+            "This application has already been admitted", code="admissions.already_enrolled"
+        )
+    if locked.status != "accepted":
         raise Conflict("Only an accepted offer can be enrolled", code="admissions.not_accepted")
     section = await db.get(Section, section_id)
     if section is None or section.school_id != app.school_id:

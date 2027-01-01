@@ -79,7 +79,7 @@ class Application(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     priority: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
     assessment: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     source: Mapped[str] = mapped_column(String(12), default="staff")  # staff, public
-    student_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    student_id: Mapped[uuid.UUID | None] = mapped_column(default=None)  # unique when set
     offered_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
