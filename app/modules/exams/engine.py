@@ -7,7 +7,8 @@ the best n of its components at the group's weight, in place of their own weight
 The subject percent is rounded half up to two decimals; the grade and the pass check both
 use the rounded whole percent, so a 32.5 is a D and a pass, never a D and a fail. A
 subject is passed at the plan's pass percent, and also in each kind (theory,
-practical, internal) where the plan asks. Failing in up to the supplementary limit gives
+practical, internal) where the plan asks; a best-of group's counted members count in
+their own kind. Failing in up to the supplementary limit gives
 "supplementary", more gives "fail". Any mark missing, or a sheet not yet approved, gives
 "incomplete" with what is missing. A pupil exempt in every component of a subject (a
 pupil excused from the third language) gets "exempt" in that subject, which is left out
@@ -15,7 +16,7 @@ of the average and the failure count."""
 
 import itertools
 from dataclasses import dataclass, field
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import Any
 
 D0 = Decimal(0)
@@ -46,6 +47,8 @@ class SubjectResult:
     parts: dict[str, Any] = field(default_factory=dict)
     missing: list[str] = field(default_factory=list)
     exempt: bool = False
+    # marks short of a pass, when only the subject percent failed (not a kind); grace uses it
+    short_of: int | None = None
 
 
 def r2(x: Decimal) -> Decimal:
@@ -130,66 +133,148 @@ def subject_result(
 
     by = {c.code: c for c in comps}
     grouped = {code for g in best_of for code in g["of"]}
-    got = D0
-    weight = D0
     parts: dict[str, Any] = {}
     for c in comps:
-        if c.code in grouped:
-            continue
-        f = frac(c)
         m = marks[c.code]
         parts[c.code] = (
             None
             if m is None
             else ("exempt" if m.exempt else "absent" if m.absent else str(m.marks))
         )
-        if f is None:
+    # What counts: (kind, fraction, weight) per component. A best-of group counts its best
+    # n members, each at an equal share of the group's weight, so the subject percent is
+    # the group mean at the group weight, and each counted member also counts in its kind.
+    pieces: list[tuple[str, Decimal, Decimal]] = []
+    got = D0
+    weight = D0
+    for c in comps:
+        if c.code in grouped:
             continue
-        got += f * c.weight
-        weight += c.weight
+        f = frac(c)
+        if f is not None:
+            pieces.append((c.kind, f, c.weight))
+            got += f * c.weight
+            weight += c.weight
     for g in best_of:
-        vals = [v for v in (frac(by[code]) for code in g["of"]) if v is not None]
-        for code in g["of"]:
-            m = marks[code]
-            parts[code] = (
-                None
-                if m is None
-                else ("exempt" if m.exempt else "absent" if m.absent else str(m.marks))
-            )
+        vals = sorted(
+            ((f, by[code].kind) for code in g["of"] if (f := frac(by[code])) is not None),
+            key=lambda x: x[0],
+            reverse=True,
+        )[: int(g["count"])]
         if not vals:
             continue
-        best = sorted(vals, reverse=True)[: int(g["count"])]
         gw = Decimal(str(g["weight"]))
-        got += sum(best, D0) / len(best) * gw
+        got += sum((f for f, _ in vals), D0) / len(vals) * gw
         weight += gw
+        pieces.extend((kind, f, gw / len(vals)) for f, kind in vals)
     if weight == 0:  # nothing left to count: the pupil is exempt from the subject
         return SubjectResult(subject, None, None, None, parts, exempt=True)
     percent = r2(got / weight * D100)
     passed = whole(percent) >= pass_percent
-    if pass_each_kind and passed:
-        for kind in {c.kind for c in comps}:
-            ks = [c for c in comps if c.kind == kind]
-            kw = sum((c.weight for c in ks if frac(c) is not None), D0)
-            if (
-                kw
-                and whole(sum(((frac(c) or D0) * c.weight for c in ks), D0) / kw * D100)
-                < pass_percent
-            ):
-                passed = False
-    return SubjectResult(subject, percent, grade_for(percent, bands), passed, parts)
+    kinds_ok = True
+    if pass_each_kind:
+        for kind in {k for k, _, _ in pieces}:
+            kw = sum((w for k, _, w in pieces if k == kind), D0)
+            kg = sum((f * w for k, f, w in pieces if k == kind), D0)
+            if kw and whole(kg / kw * D100) < pass_percent:
+                kinds_ok = False
+    short = None
+    if not passed and kinds_ok:
+        short = int((pass_percent - whole(percent)).to_integral_value(rounding=ROUND_CEILING))
+    return SubjectResult(
+        subject,
+        percent,
+        grade_for(percent, bands),
+        passed and kinds_ok,
+        parts,
+        short_of=short,
+    )
+
+
+@dataclass(frozen=True)
+class Rules:
+    """A school's own exam rules, each off unless switched on.
+
+    Best of five (CBSE classes 10 and 12): with more than five subjects, the overall
+    percent and the result come from the five best subjects, at least `languages_in_five`
+    of them languages (where the pupil has that many). A subject left out doesn't count,
+    passed or not, as when an additional subject replaces a failed one.
+
+    Grace marks: a pupil who fails in no more than `grace_subjects` subjects, each only on
+    the subject percent, and who needs no more than `grace_marks` marks in all to pass
+    them, passes with those marks shown as grace. Grace is given only when it makes the
+    pupil pass; the percents stay as marked."""
+
+    best_of_five: bool = False
+    languages_in_five: int = 1
+    grace_marks: int = 0
+    grace_subjects: int = 0
+
+
+@dataclass
+class Overall:
+    percent: Decimal | None
+    grade: str | None
+    result: str
+    missing: list[str]
+    left_out: list[str] = field(default_factory=list)  # subjects outside the best five
+    grace: dict[str, int] = field(default_factory=dict)  # subject: grace marks
+
+
+def best_five(
+    counted: list[SubjectResult], languages: frozenset[str], need: int
+) -> list[SubjectResult]:
+    """The five best subjects, the best `need` languages among them."""
+    if len(counted) <= 5:
+        return counted
+
+    def key(s: SubjectResult) -> tuple[Decimal, str]:
+        return (-(s.percent or D0), s.subject)
+
+    langs = sorted((s for s in counted if s.subject in languages), key=key)[:need]
+    rest = sorted((s for s in counted if s not in langs), key=key)
+    return langs + rest[: 5 - len(langs)]
+
+
+def settle(
+    subjects: list[SubjectResult],
+    bands: list[dict[str, Any]],
+    supplementary_max: int,
+    rules: Rules = Rules(),
+    languages: frozenset[str] = frozenset(),
+) -> Overall:
+    """The overall percent, grade and result from a pupil's subjects."""
+    missing = [f"{s.subject}: {', '.join(s.missing)}" for s in subjects if s.missing]
+    counted = [s for s in subjects if not s.exempt]
+    if missing or not counted:
+        return Overall(None, None, "incomplete", missing or ["no subjects"])
+    left_out: list[str] = []
+    if rules.best_of_five and len(counted) > 5:
+        five = best_five(counted, languages, rules.languages_in_five)
+        left_out = [s.subject for s in counted if s not in five]
+        counted = [s for s in counted if s in five]
+    pct = r2(sum((s.percent or D0 for s in counted), D0) / len(counted))
+    failed = [s for s in counted if not s.passed]
+    grace: dict[str, int] = {}
+    if (
+        failed
+        and rules.grace_marks > 0
+        and len(failed) <= rules.grace_subjects
+        and all(s.short_of is not None for s in failed)
+        and sum(s.short_of or 0 for s in failed) <= rules.grace_marks
+    ):
+        grace = {s.subject: int(s.short_of or 0) for s in failed}
+        failed = []
+    n = len(failed)
+    result = "pass" if n == 0 else ("supplementary" if n <= supplementary_max else "fail")
+    return Overall(pct, grade_for(pct, bands), result, [], left_out, grace)
 
 
 def overall(
     subjects: list[SubjectResult], bands: list[dict[str, Any]], supplementary_max: int
 ) -> tuple[Decimal | None, str | None, str, list[str]]:
-    missing = [f"{s.subject}: {', '.join(s.missing)}" for s in subjects if s.missing]
-    counted = [s for s in subjects if not s.exempt]
-    if missing or not counted:
-        return None, None, "incomplete", missing or ["no subjects"]
-    pct = r2(sum((s.percent or D0 for s in counted), D0) / len(counted))
-    failed = sum(1 for s in counted if not s.passed)
-    result = "pass" if failed == 0 else ("supplementary" if failed <= supplementary_max else "fail")
-    return pct, grade_for(pct, bands), result, []
+    o = settle(subjects, bands, supplementary_max)
+    return o.percent, o.grade, o.result, o.missing
 
 
 CBSE_BANDS = [
@@ -246,7 +331,9 @@ def after_supplementary(
     supplementary result beside them."""
     if result != "supplementary" or not outcomes:
         return result
-    failed = [s for s in subjects if not s.get("passed") and not s.get("exempt")]
+    failed = [
+        s for s in subjects if not s.get("passed") and not s.get("exempt") and not s.get("left_out")
+    ]
     done = 0
     for s in failed:
         entry = outcomes.get(s["subject"])

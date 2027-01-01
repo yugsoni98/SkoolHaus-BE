@@ -13,7 +13,7 @@ from app.core.crypto import encrypt_field
 from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
 from app.core.http.errors import Conflict, NotFound, ValidationFailed
-from app.modules.academic.models import Section
+from app.modules.academic.models import SchoolClass, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.audit.writer import audit
 from app.modules.comms import notices, sender, templates
@@ -47,7 +47,9 @@ async def comms_settings(
 
 class TemplateIn(BaseModel):
     school_id: uuid.UUID | None = None
-    key: str = Field(pattern="^(absence_alert|fee_due|fee_overdue|payment_receipt|notice)$")
+    key: str = Field(
+        pattern="^(absence_alert|fee_due|fee_overdue|payment_receipt|notice|results_published)$"
+    )
     channel: Channel
     language: str = Field(pattern="^[a-z]{2}(-[A-Z]{2})?$")
     subject: str | None = Field(default=None, max_length=150)
@@ -231,7 +233,9 @@ class TestSendIn(BaseModel):
     school_id: uuid.UUID
     channel: Literal["sms", "whatsapp"]
     to: str = Field(pattern=r"^\+?[0-9]{10,15}$")
-    key: Literal["absence_alert", "fee_due", "fee_overdue", "payment_receipt", "notice"]
+    key: Literal[
+        "absence_alert", "fee_due", "fee_overdue", "payment_receipt", "notice", "results_published"
+    ]
     language: str = Field(default="en", pattern="^[a-z]{2}(-[A-Z]{2})?$")
     values: dict[str, str] = Field(default_factory=dict)
 
@@ -350,6 +354,13 @@ async def usage(
 # Notices --------------------------------------------------------------------------------
 
 
+NoticeChannel = Literal["push", "whatsapp", "sms"]
+
+
+def _app_only() -> list[NoticeChannel]:
+    return ["push"]
+
+
 class NoticeIn(BaseModel):
     school_id: uuid.UUID
     title: dict[str, str]
@@ -358,6 +369,18 @@ class NoticeIn(BaseModel):
     class_ids: list[uuid.UUID] = Field(default_factory=list, max_length=100)
     section_ids: list[uuid.UUID] = Field(default_factory=list, max_length=200)
     needs_ack: bool = False
+    # App push by default. With SMS or WhatsApp too, parents without the app get a text.
+    channels: list[NoticeChannel] = Field(default_factory=_app_only, min_length=1)
+
+
+class NoticeEditIn(BaseModel):
+    title: dict[str, str] | None = None
+    body: dict[str, str] | None = None
+    audience: Literal["school", "classes", "sections", "staff"] | None = None
+    class_ids: list[uuid.UUID] | None = Field(default=None, max_length=100)
+    section_ids: list[uuid.UUID] | None = Field(default=None, max_length=200)
+    needs_ack: bool | None = None
+    channels: list[NoticeChannel] | None = Field(default=None, min_length=1)
 
 
 async def _can_publish(db: TenantDB, actor: Actor, body: NoticeIn | Notice) -> None:
@@ -369,16 +392,31 @@ async def _can_publish(db: TenantDB, actor: Actor, body: NoticeIn | Notice) -> N
         raise NotFound(code="record.not_found")
 
 
+async def _check_places(
+    db: TenantDB, school_id: uuid.UUID, class_ids: list[Any], section_ids: list[Any]
+) -> None:
+    for cid in class_ids:
+        cls = await db.get(SchoolClass, uuid.UUID(str(cid)))
+        if cls is None or cls.school_id != school_id:
+            raise NotFound(code="record.not_found")
+    for sid in section_ids:
+        sec = await db.get(Section, uuid.UUID(str(sid)))
+        if sec is None or sec.school_id != school_id:
+            raise NotFound(code="record.not_found")
+
+
+def _check_title(title: dict[str, str]) -> None:
+    if "en" not in title or not title["en"].strip():
+        raise ValidationFailed("Give an English title", code="comms.notice_title")
+
+
 @router.post("/notices", status_code=201, dependencies=[require(N_P)])
 async def add_notice(body: NoticeIn, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
     not_during_support(actor)
     await _can_publish(db, actor, body)
-    if "en" not in body.title or not body.title["en"].strip():
-        raise ValidationFailed("Give an English title", code="comms.notice_title")
-    for sid in body.section_ids:
-        sec = await db.get(Section, sid)
-        if sec is None or sec.school_id != body.school_id:
-            raise NotFound(code="record.not_found")
+    _check_title(body.title)
+    notices.check_audience(body.audience, body.class_ids, body.section_ids)
+    await _check_places(db, body.school_id, body.class_ids, body.section_ids)
     row = Notice(
         id=uuid7(),
         org_id=actor.org_id,
@@ -389,6 +427,7 @@ async def add_notice(body: NoticeIn, actor: CurrentActor, db: TenantDB) -> dict[
         class_ids=[str(x) for x in body.class_ids],
         section_ids=[str(x) for x in body.section_ids],
         needs_ack=body.needs_ack,
+        channels=list(dict.fromkeys(body.channels)),
         created_by=actor.account_id,
     )
     db.add(row)
@@ -405,6 +444,62 @@ async def add_notice(body: NoticeIn, actor: CurrentActor, db: TenantDB) -> dict[
             "class_ids": row.class_ids,
             "section_ids": row.section_ids,
             "needs_ack": body.needs_ack,
+            "channels": row.channels,
+        },
+    )
+    return notices.notice_out(row)
+
+
+@router.patch("/notices/{notice_id}", dependencies=[require(N_P)])
+async def edit_notice(
+    notice_id: uuid.UUID, body: NoticeEditIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Changes a draft, or a notice that was published to nobody (it goes back to draft, to
+    be published again once its audience is right)."""
+    not_during_support(actor)
+    row = await db.get(Notice, notice_id)
+    if row is None or row.audience == "results":
+        raise NotFound(code="record.not_found")
+    await _can_publish(db, actor, row)
+    if row.status == "published" and await notices.reached_anyone(db, row):
+        raise Conflict(
+            "This notice has reached families; write a new one instead",
+            code="comms.notice_published",
+        )
+    before = notices.notice_out(row)
+    changes = body.model_dump(exclude_none=True)
+    if body.title is not None:
+        _check_title(body.title)
+        row.title = body.title
+    if body.body is not None:
+        row.body = body.body
+    if body.audience is not None:
+        row.audience = body.audience
+    if body.class_ids is not None:
+        row.class_ids = [str(x) for x in body.class_ids]
+    if body.section_ids is not None:
+        row.section_ids = [str(x) for x in body.section_ids]
+    if body.needs_ack is not None:
+        row.needs_ack = body.needs_ack
+    if body.channels is not None:
+        row.channels = list(dict.fromkeys(body.channels))
+    notices.check_audience(row.audience, row.class_ids, row.section_ids)
+    await _check_places(db, row.school_id, row.class_ids, row.section_ids)
+    await _can_publish(db, actor, row)
+    row.status, row.published_at, row.published_by = "draft", None, None
+    row.updated_by = actor.account_id
+    await audit(
+        db,
+        "comms.notice.changed",
+        target_type="notice",
+        target_id=row.id,
+        school_id=row.school_id,
+        changes={
+            "was": {k: before[k] for k in ("audience", "class_ids", "section_ids", "status")},
+            "set": {
+                k: (v if not isinstance(v, list) else [str(x) for x in v])
+                for k, v in changes.items()
+            },
         },
     )
     return notices.notice_out(row)
@@ -416,12 +511,12 @@ async def publish(
 ) -> dict[str, Any]:
     not_during_support(actor)
     row = await db.get(Notice, notice_id)
-    if row is None:
+    if row is None or row.audience == "results":
         raise NotFound(code="record.not_found")
     await _can_publish(db, actor, row)
     cfg = await comms_settings(request, db, actor, row.school_id)
-    reached = await notices.publish(db, row, actor.account_id, cfg)
-    return {**notices.notice_out(row), "reached": reached}
+    reached, by_text = await notices.publish(db, row, actor.account_id, cfg)
+    return {**notices.notice_out(row), "reached": reached, "by_text": by_text}
 
 
 @router.get("/notices", dependencies=[require(N_R)])

@@ -4,7 +4,7 @@ their own part of the holistic progress card."""
 import uuid
 from typing import Any, Literal
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -60,7 +60,7 @@ async def my_results(actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
 
 @router.get("/results/{plan_id}/students/{student_id}/report-card.pdf", dependencies=[self_only()])
 async def my_report_card(
-    plan_id: uuid.UUID, student_id: uuid.UUID, actor: CurrentActor, db: TenantDB
+    plan_id: uuid.UUID, student_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
 ) -> Response:
     if student_id not in await _mine(db, actor):
         raise NotFound(code="record.not_found")
@@ -85,8 +85,11 @@ async def my_report_card(
         school_id=plan.school_id,
         plan_id=plan.id,
     )
+    att = await service.attendance_rules(
+        db, request.app.state.registry, actor.org_id, plan.school_id
+    )
     return Response(
-        await service.report_card(db, plan, r),
+        await service.report_card(db, plan, r, att),
         media_type="application/pdf",
         headers={"Content-Disposition": 'inline; filename="report-card.pdf"'},
     )
