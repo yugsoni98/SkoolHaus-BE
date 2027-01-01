@@ -22,6 +22,9 @@ from app.modules.platform.models import Organisation
 
 LOGIN_FAILED = "Phone, email or password is wrong"
 WINDOW_15M = 15 * 60
+# Per address in 15 minutes: wrong passwords, and every password sign-in.
+IP_FAILURES_15M = 30
+IP_ATTEMPTS_15M = 300
 
 
 @dataclass(frozen=True)
@@ -108,8 +111,15 @@ async def password_sign_in(
     _, identifier = normalise_identifier(raw_identifier)
     fail_key = f"rl:pw_fail:{identifier}"
     await ratelimit.check(fail_key, 5, WINDOW_15M)
-    if client.ip:
-        await ratelimit.hit(f"rl:pw_ip:{client.ip}", 30, WINDOW_15M)
+    ip_fail_key = f"rl:pw_ip:fail:{client.ip}" if client.ip else None
+    if ip_fail_key is not None:
+        # One address is often a whole school behind one router, so only wrong passwords
+        # count towards the address's low limit: a staff room of 40 signing in at 8 am gets
+        # in, while someone guessing passwords from one address is stopped after 30 misses.
+        # Every attempt counts towards a much higher limit that keeps one address from
+        # tying up the server with password checks.
+        await ratelimit.check(ip_fail_key, IP_FAILURES_15M, WINDOW_15M)
+        await ratelimit.hit(f"rl:pw_ip:{client.ip}", IP_ATTEMPTS_15M, WINDOW_15M)
 
     passed: list[UserAccount] = []
     tried: list[tuple[uuid.UUID, uuid.UUID]] = []
@@ -138,6 +148,8 @@ async def password_sign_in(
         burn_time()
     if not passed:
         await ratelimit.record(fail_key, WINDOW_15M)
+        if ip_fail_key is not None:
+            await ratelimit.record(ip_fail_key, WINDOW_15M)
         await _record_failure(identifier, tried, await ratelimit.count(fail_key, WINDOW_15M))
         raise NotAuthenticated(LOGIN_FAILED, code="auth.login_failed")
     await ratelimit.clear(fail_key)
