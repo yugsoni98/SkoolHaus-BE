@@ -6,6 +6,7 @@ manifest = ModuleManifest(
     name={"en": "Fees and payments", "hi": "शुल्क और भुगतान"},
     version="0.1.0",
     kind="switchable",
+    event_handlers="app.modules.fees.background",
     depends_on=("people", "academic", "audit"),
     settings_schema=FeesSettings,
     router="app.modules.fees.router:router",

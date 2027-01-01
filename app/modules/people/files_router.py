@@ -20,7 +20,7 @@ async def download(t: str) -> Response:
         row = await db.get(FileObject, file_id)
         if row is None:
             raise NotFound(code="file.not_found")
-        data = storage.read(row)
+        data = await storage.read(row)
         await audit(
             db,
             "file.downloaded",

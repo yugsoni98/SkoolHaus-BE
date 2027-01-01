@@ -13,8 +13,10 @@ from sqlalchemy.pool import NullPool
 from app.core.config import get_settings
 from app.core.events import outbox
 from app.core.events.handlers import QUEUES
+from app.core.telemetry import init_sentry
 
 settings = get_settings()
+init_sentry(settings, "worker")
 
 celery_app = Celery("skoolhaus", broker=settings.celery_broker_url)
 celery_app.conf.update(

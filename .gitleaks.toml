@@ -1,0 +1,19 @@
+# Secret scanning: gitleaks' own rules, plus the values that are known to be fake or
+# local-only (test fixtures and the development defaults). Never add a real secret here;
+# revoke it instead.
+title = "SkoolHaus-BE"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures and local development defaults"
+paths = [
+  '''^tests/''',
+  '''^loadtest/''',
+  '''^uv\.lock$''',
+]
+regexes = [
+  '''local-dev-only-secret-key-change-me-0+''',
+  '''classhive_(app|owner)''',
+]

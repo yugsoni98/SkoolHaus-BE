@@ -21,6 +21,8 @@ x-api-env: &api-env
   TOTP_ENCRYPTION_KEY: ${TOTP_ENCRYPTION_KEY:-}
   CORS_ORIGINS: '["http://localhost:8080"]'
   LOG_JSON: "true"
+  # The web container's network: the only place whose X-Forwarded-For the API believes.
+  FORWARDED_ALLOW_IPS: ${SKOOLHAUS_SUBNET:-172.28.0.0/24}
 
 services:
   postgres:
@@ -60,16 +62,58 @@ services:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
 
+  # Workers can be scaled (docker compose up --scale worker=3); each takes jobs from the
+  # queues. The clock that starts the nightly and timed jobs is the beat service below.
   worker:
     image: skoolhaus-api:local
     environment: *api-env
-    command: ["celery", "-A", "app.core.workers.celery_app:celery_app", "worker", "-B",
-              "-Q", "default,messages,documents,finance", "-l", "info",
-              "-s", "/srv/data/celerybeat-schedule"]
+    command: ["celery", "-A", "app.core.workers.celery_app:celery_app", "worker",
+              "-Q", "default,messages,documents,finance", "-l", "info"]
     volumes: ["appdata:/srv/data"]
     healthcheck: { disable: true }
     depends_on:
       api: { condition: service_started }
+
+  # Exactly one beat, never scaled: two would start fee reminders and late fees twice.
+  beat:
+    image: skoolhaus-api:local
+    environment: *api-env
+    command: ["celery", "-A", "app.core.workers.celery_app:celery_app", "beat", "-l", "info",
+              "-s", "/srv/data/beat/celerybeat-schedule"]
+    volumes: ["beatdata:/srv/data/beat"]
+    healthcheck: { disable: true }
+    deploy: { replicas: 1 }
+    depends_on:
+      redis: { condition: service_healthy }
+
+  # Nightly backup of the database (pg_dump) and the uploaded files, kept BACKUP_KEEP_DAYS
+  # days in the backups volume and copied to an S3-compatible bucket when
+  # BACKUP_S3_BUCKET is set. See docs/backups.md for restoring and the restore drill.
+  backup:
+    build: { context: ./docker/backup }
+    image: skoolhaus-backup:local
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      PGDATABASE: classhive
+      TZ: ${BACKUP_TZ:-Asia/Kolkata}
+      BACKUP_AT: ${BACKUP_AT:-02:00}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      BACKUP_ON_START: ${BACKUP_ON_START:-false}
+      BACKUP_DIR: /backups
+      FILES_DIR: /srv/data/files
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-skoolhaus}
+      BACKUP_S3_ENDPOINT_URL: ${BACKUP_S3_ENDPOINT_URL:-}
+      BACKUP_S3_REGION: ${BACKUP_S3_REGION:-}
+      BACKUP_S3_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:-}
+      BACKUP_S3_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:-}
+    volumes:
+      - backups:/backups
+      - appdata:/srv/data:ro
+    depends_on:
+      postgres: { condition: service_healthy }
 
   web:
     build: { context: "${WEB_DIR:-../classHive_react}" }
@@ -80,6 +124,14 @@ services:
     depends_on:
       api: { condition: service_healthy }
 
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${SKOOLHAUS_SUBNET:-172.28.0.0/24}
+
 volumes:
   pgdata:
   appdata:
+  beatdata:
+  backups:

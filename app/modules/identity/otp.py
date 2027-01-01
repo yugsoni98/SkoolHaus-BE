@@ -4,9 +4,7 @@ import hashlib
 import hmac
 import secrets
 import uuid
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
 
 from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,36 +14,20 @@ from app.core.db.ids import uuid7
 from app.core.http.errors import ValidationFailed
 from app.core.logging import get_logger
 from app.modules.identity.models import OtpChallenge
+from app.modules.identity.senders import FAKE, OtpSender, build_sender
 
 MAX_TRIES = 5
 log = get_logger(__name__)
 
 
-class OtpSender(Protocol):
-    async def send(self, destination: str, code: str, purpose: str, language: str) -> None: ...
-
-
-@dataclass
-class FakeOtpSender:
-    """Test inbox; in local development it also prints the code to the console."""
-
-    inbox: dict[str, list[str]]
-
-    async def send(self, destination: str, code: str, purpose: str, language: str) -> None:
-        self.inbox.setdefault(destination, []).append(code)
-        if get_settings().app_env == "local":
-            print(f"[dev OTP] {purpose} code for {destination}: {code}")
-
-
-_fake = FakeOtpSender(inbox={})
-
-
 def get_sender() -> OtpSender:
-    return _fake
+    """The sender OTP_SENDER picks; see senders.py."""
+    return build_sender(get_settings())
 
 
 def fake_inbox() -> dict[str, list[str]]:
-    return _fake.inbox
+    """Codes the fake sender kept. Only the tests use the fake sender."""
+    return FAKE.inbox
 
 
 def _hash(challenge_id: uuid.UUID, code: str) -> str:

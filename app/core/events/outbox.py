@@ -12,6 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.db.tenant import TenantContext, apply_tenant, maybe_tenant, tenant_scope
 from app.core.events.handlers import handler_by_name, handlers_for
 from app.core.events.models import DeadLetter, OutboxEvent, ProcessedEvent
+from app.core.logging import get_logger
+from app.core.telemetry import report_error
+
+log = get_logger(__name__)
 
 # Called with (handler_name, event_id, queue) to hand work to the queue.
 Sender = Callable[[str, uuid.UUID, str], None]
@@ -107,6 +111,13 @@ async def record_dead_letter(
         session.add(
             DeadLetter(task=handler_name, event_id=event_id, org_id=org_id, error=error[:4000])
         )
+    # An alert: an error in the log, and a Sentry event where Sentry is set up. The error
+    # text stays in the table; it can hold names, so it is not sent.
+    log.error(
+        "dead_letter", task=handler_name, event_id=str(event_id) if event_id else None,
+        org_id=str(org_id) if org_id else None,
+    )  # fmt: skip
+    report_error("A background job failed for good", task=handler_name)
 
 
 async def replay_dead_letters(

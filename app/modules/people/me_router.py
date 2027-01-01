@@ -132,7 +132,7 @@ async def my_school_logo(school_id: uuid.UUID, actor: CurrentActor, db: TenantDB
     if f is None:
         raise NotFound(code="platform.logo_not_found")
     return Response(
-        storage.read(f),
+        await storage.read(f),
         media_type=f.content_type,
         headers={
             "Cache-Control": "private, max-age=3600",

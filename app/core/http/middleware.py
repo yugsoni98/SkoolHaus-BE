@@ -8,9 +8,10 @@ import structlog
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Scope
 
 from app.core.db.ids import uuid7
+from app.core.http import metrics
 from app.core.http.context import RequestMeta, set_request_meta
 from app.core.logging import get_logger
 
@@ -23,6 +24,16 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
 }
+
+
+def route_template(scope: Scope) -> str | None:
+    """The matched route's full pattern (/api/v1/students/{student_id}), or None."""
+    ctx = (scope.get("fastapi") or {}).get("effective_route_context")
+    path = getattr(ctx, "path_format", None) or getattr(ctx, "path", None)
+    if path:
+        return str(path)
+    route = scope.get("route")
+    return getattr(route, "path_format", None) or getattr(route, "path", None)
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):
@@ -48,11 +59,14 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         start = time.perf_counter()
         response = await call_next(request)
         duration_ms = round((time.perf_counter() - start) * 1000, 1)
-        route = request.scope.get("route")
+        route = route_template(request.scope)
+        await metrics.observe(
+            request.method, route or "unmatched", response.status_code, duration_ms / 1000
+        )
         log.info(
             "request",
             method=request.method,
-            route=getattr(route, "path", request.url.path),
+            route=route or request.url.path,
             status=response.status_code,
             duration_ms=duration_ms,
             org_id=getattr(request.state, "org_id", None),

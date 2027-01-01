@@ -171,6 +171,6 @@ async def logo_image(db: AsyncSession, school: School) -> Image | None:
     if row is None:
         return None
     try:
-        return decode(storage.read(row))
+        return decode(await storage.read(row))
     except Exception:  # a missing or damaged file never stops a receipt
         return None

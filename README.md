@@ -11,7 +11,7 @@ make up          # Postgres 17, Redis, API on :8000, worker
 make seed        # two sample organisations
 ```
 
-## The whole system in Docker (API, worker and web app)
+## The whole system in Docker (API, worker, beat, backups and web app)
 
 With the frontend repo checked out next to this one (or `WEB_DIR` pointing at it):
 
@@ -52,11 +52,31 @@ Every console action is kept in the team's activity log, and each change to an
 organisation is also in that organisation's own audit log. In production the console only
 answers from the networks in `PLATFORM_OPS_IP_ALLOWLIST`.
 
+### Running it for real
+
+Besides `APP_ENV=production`, `SECRET_KEY`, the JWT key and database passwords, a live
+system needs these (it refuses to start without the first two):
+
+| What | Settings | Where it comes from |
+| --- | --- | --- |
+| Sign-in codes | `OTP_SENDER=live` (or `disabled`); email: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TLS`; SMS: `SMS_PROVIDER` (`msg91` or `http`), `SMS_AUTH_HEADER`, `SMS_AUTH_VALUE`, `SMS_SENDER_ID`, `SMS_TEMPLATE_ID`, `SMS_DLT_TEMPLATE_ID`, `SMS_OTP_TEXT`, and for `http` `SMS_API_URL` and `SMS_BODY_TEMPLATE` | An SMTP service (SES, SendGrid, Zoho); an SMS gateway with a DLT-registered sender id and OTP template. `SMS_OTP_TEXT` must match the registered template word for word |
+| The client's address | `FORWARDED_ALLOW_IPS` (the proxy network; `*` is refused) | The network nginx and any load balancer sit in; the compose file sets its own network |
+| Error tracking | `SENTRY_DSN` | A Sentry project |
+| Metrics | `METRICS_TOKEN` and/or `METRICS_ALLOW_IPS` | Your Prometheus scraper; `/metrics` is hidden without them |
+| Files | `FILES_BACKEND=s3`, `FILES_S3_BUCKET`, `FILES_S3_ENDPOINT_URL`, `FILES_S3_REGION`, `FILES_S3_ACCESS_KEY_ID`, `FILES_S3_SECRET_ACCESS_KEY`, `FILES_S3_PREFIX`, `FILES_S3_SSE` | An S3-compatible bucket with versioning on; needed for more than one API server |
+| Backups | `BACKUP_S3_BUCKET` and the other `BACKUP_*` settings | See [docs/backups.md](docs/backups.md) |
+
+Run exactly one `beat` service (the clock for nightly jobs); `worker` can be scaled.
+
 ## Checks on GitHub
 
 `.github/workflows/ci.yml` runs on every pull request and on pushes to `main` and `dev`:
 lint, format and types; the tests against Postgres and Redis with a coverage floor
-(set in `pyproject.toml`, now 70%); a dependency audit; and the Docker image build.
+(set in `pyproject.toml`, now 70%); a dependency audit; and the Docker image build. The
+tests include one that every table with an `org_id` has forced row-level security and
+one that every route has a permission guard. `codeql.yml` and `secrets.yml` (gitleaks)
+scan the code and every commit; Dependabot (`.github/dependabot.yml`) opens update pull
+requests each week.
 
 ## Quick start (local virtual environment)
 

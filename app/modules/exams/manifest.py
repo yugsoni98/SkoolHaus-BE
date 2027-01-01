@@ -5,6 +5,7 @@ manifest = ModuleManifest(
     name={"en": "Assessment and report cards", "hi": "मूल्यांकन और रिपोर्ट कार्ड"},
     version="0.1.0",
     kind="switchable",
+    event_handlers="app.modules.exams.jobs",
     depends_on=("academic", "people", "audit"),
     router="app.modules.exams.router:router",
     extra_routers=(("app.modules.exams.me_router:router", "/me"),),

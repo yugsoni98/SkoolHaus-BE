@@ -6,6 +6,7 @@ manifest = ModuleManifest(
     name={"en": "Timetable", "hi": "समय सारणी"},
     version="0.1.0",
     kind="switchable",
+    event_handlers="app.modules.timetable.jobs",
     depends_on=("academic", "people", "audit"),
     settings_schema=TimetableSettings,
     router="app.modules.timetable.router:router",
