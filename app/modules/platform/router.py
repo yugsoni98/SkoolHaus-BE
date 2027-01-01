@@ -10,7 +10,7 @@ from app.core.http.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.core.http.pagination import Page, page_from_rows, paginate
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require, self_only
 from app.modules.audit.writer import audit
-from app.modules.platform import custom_fields, logo, service, settings_store
+from app.modules.platform import custom_fields, logo, service, settings_schema, settings_store
 from app.modules.platform.lists import STATES
 from app.modules.platform.models import CustomFieldDefinition, Language, Organisation, School
 from app.modules.platform.profile import Branding, SchoolDetailOut, SchoolPatch, translatable
@@ -273,6 +273,41 @@ async def put_setting(
         "module": body.module,
         "key": body.key,
         "value": stored,
+        "school_id": str(body.school_id) if body.school_id else None,
+    }
+
+
+@router.get("/settings/schema", dependencies=[require("platform.setting.read")])
+async def get_settings_schema(request: Request) -> dict[str, object]:
+    """Each module's settings with their labels, types, defaults and allowed values."""
+    return {"modules": settings_schema.schema_for(request.app.state.registry)}
+
+
+class SettingsIn(BaseModel):
+    """Several settings of one module at one level; a value of None clears it."""
+
+    values: dict[str, Any] = Field(min_length=1, max_length=100)
+    school_id: uuid.UUID | None = None
+
+
+@router.put("/settings/{module}", dependencies=[require("platform.setting.manage")])
+async def put_settings(
+    module: str, body: SettingsIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, object]:
+    not_during_support(actor)
+    _require_level(actor, "platform.setting.manage", body.school_id)
+    stored = await settings_store.write_many(
+        db,
+        request.app.state.registry,
+        actor.org_id,
+        body.school_id,
+        module,
+        body.values,
+        actor.account_id,
+    )
+    return {
+        "module": module,
+        "values": stored,
         "school_id": str(body.school_id) if body.school_id else None,
     }
 
