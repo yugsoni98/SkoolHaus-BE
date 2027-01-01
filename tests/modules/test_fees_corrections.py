@@ -223,6 +223,12 @@ async def test_cancel_a_receipt_needs_a_second_person(client: AsyncClient) -> No
     asked = await client.post(url, headers=accountant, json={"reason": "Typed twice"})
     assert asked.status_code == 200, asked.text
     assert (asked.json()["status"], asked.json()["cancel_pending"]) == ("cleared", True)
+    waiting = await client.get(
+        f"{F}/payments",
+        headers=owner,
+        params={"school_id": str(setup.jaipur), "cancel_pending": "true"},
+    )
+    assert [p["id"] for p in waiting.json()["items"]] == [pay["id"]]
     twice = await client.post(url, headers=accountant, json={"reason": "Typed twice"})
     assert twice.json()["error"]["code"] == "fees.receipt_cancel_pending"
     self_ok = await client.post(f"{url}/decide", headers=accountant, json={"approve": True})

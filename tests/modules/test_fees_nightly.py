@@ -21,7 +21,7 @@ async def test_one_schools_failure_does_not_stop_the_others(
 
     from app.core.config import get_settings
     from app.modules.fees import invoices
-    from app.modules.fees.jobs import run_each_school
+    from app.modules.fees.jobs import run_each_school, run_for_school
     from app.modules.fees.models import Invoice
 
     late = {"grace_days": 0, "kind": "flat", "amount": 10_000, "cap": 10_000}
@@ -45,23 +45,34 @@ async def test_one_schools_failure_does_not_stop_the_others(
             raise RuntimeError("this school's data is broken")
         return changed
 
+    async def fees() -> list[int]:
+        out = []
+        for setup, k in schools:
+            async with unit_of_work() as db:
+                await apply_tenant(db, setup.org_id)
+                out.append(
+                    (
+                        await db.execute(
+                            select(Invoice.late_fee).where(Invoice.student_id == uuid.UUID(k["id"]))
+                        )
+                    ).scalar_one()
+                )
+        return out
+
     monkeypatch.setattr(invoices, "apply_late_fees", flaky)
     engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
-        out = await run_each_school(async_sessionmaker(engine, expire_on_commit=False), "late_fees")
+        out = await run_each_school(sessions, "late_fees")
+        assert str(bad.jaipur) in out["failed"]
+        assert str(good.jaipur) not in out["failed"]
+        assert await fees() == [0, 10_000]
+        # once the school is mended, its own run catches up; nothing else is left behind
+        monkeypatch.undo()
+        assert await run_for_school(sessions, "late_fees", bad.org_id, bad.jaipur) == 1
+        assert await fees() == [10_000, 10_000]
     finally:
         await engine.dispose()
-    assert str(bad.jaipur) in out["failed"]
-    assert str(good.jaipur) not in out["failed"]
-    for setup, k in schools:
-        async with unit_of_work() as db:
-            await apply_tenant(db, setup.org_id)
-            fee = (
-                await db.execute(
-                    select(Invoice.late_fee).where(Invoice.student_id == uuid.UUID(k["id"]))
-                )
-            ).scalar_one()
-        assert fee == (0 if setup is bad else 10_000)
 
 
 def test_the_nightly_task_queues_one_task_per_school(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -505,10 +505,12 @@ async def list_payments(
     start: date | None = None,
     end: date | None = None,
     method: str | None = None,
+    cancel_pending: bool = False,
     cursor: str | None = None,
     limit: int = 200,
 ) -> dict[str, object]:
-    """One page of receipts, oldest first. Follow next_cursor for the rest."""
+    """One page of receipts, oldest first. Follow next_cursor for the rest. cancel_pending
+    gives only receipts someone has asked to cancel, for a second person to decide."""
     _school(actor, I_R, school_id)
     stmt = select(Payment).where(Payment.school_id == school_id)
     if on:
@@ -521,6 +523,8 @@ async def list_payments(
         stmt = stmt.where(Payment.status == status)
     if method:
         stmt = stmt.where(Payment.method == method)
+    if cancel_pending:
+        stmt = stmt.where(Payment.cancel_requested_by.is_not(None), Payment.status != "cancelled")
     rows, nxt = await _page(db, stmt, Payment.id, cursor, limit)
     return {"items": [payments.payment_out(p) for p in rows], "next_cursor": nxt}
 
