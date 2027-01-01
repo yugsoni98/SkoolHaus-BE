@@ -3,7 +3,7 @@ again once they are back, so one live invoice per pupil and instalment instead o
 invoice of any status
 
 Revision ID: 0048
-Revises: 0046
+Revises: 0047
 Create Date: 2027-01-01
 """
 
@@ -14,7 +14,7 @@ from alembic import op
 
 revision: str = "0048"
 # The merge chains this after 0047.
-down_revision: str | None = "0046"
+down_revision: str | None = "0047"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
