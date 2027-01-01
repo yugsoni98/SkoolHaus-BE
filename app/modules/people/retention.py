@@ -193,10 +193,12 @@ RULES: tuple[Rule, ...] = (
 BY_KEY = {r.key: r for r in RULES}
 
 _STUDENT_CLEARED = {
-    "identity_numbers": ("aadhaar_enc", "aadhaar_last4", "name_as_aadhaar", "apaar_id"),
+    "identity_numbers": ("aadhaar_enc", "aadhaar_last4", "name_as_aadhaar", "apaar_enc"),
     "health": ("blood_group", "impairment_code", "disability_percent", "disability_certificate"),
     "family_means": ("bpl", "aay", "ews"),
 }
+# Cleared with a field, not counted apart: the APAAR ID's index and last four digits.
+_CLEARED_WITH = {"apaar_enc": ("apaar_index", "apaar_last4")}
 _GUARDIAN_CLEARED = ("phones", "email", "occupation", "education_level", "income_band", "address")
 
 
@@ -548,6 +550,8 @@ async def erase(db: AsyncSession, student: Student, actor_id: uuid.UUID) -> dict
         done[key] = sum(1 for c in cols if getattr(s, c) not in (None, False))
         for c in cols:
             setattr(s, c, None)
+            for also in _CLEARED_WITH.get(c, ()):
+                setattr(s, also, None)
     done["custom_fields"] = len(s.custom or {})
     s.custom = {}
     s.photo_file_id = None

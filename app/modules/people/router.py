@@ -24,6 +24,7 @@ from app.modules.audit.writer import audit, audit_download
 from app.modules.identity.models import Person, UserAccount
 from app.modules.people import (
     documents,
+    gov_ids,
     guardians,
     leaving,
     matching,
@@ -97,11 +98,6 @@ async def people_settings(
 async def _detail(db: TenantDB, actor: Actor, student: Student) -> dict[str, Any]:
     person = await db.get(Person, student.person_id)
     assert person is not None
-    values = students.student_values(student, person)
-    current = await students.current_enrolment(db, student.id)
-    values["enrolment"] = students.enrolment_out(current) if current else None
-    out = StudentOut.model_validate(values)
-    reads: list[str] = []
 
     async def can(code: str) -> bool:
         return await visibility.reaches(db, actor, code, student)
@@ -115,6 +111,12 @@ async def _detail(db: TenantDB, actor: Actor, student: Student) -> dict[str, Any
             "people.student.read_ids",
         )
     }
+    # PEN and APAAR ID are decrypted only for a reader who may see them.
+    values = students.student_values(student, person, ids=allowed["people.student.read_ids"])
+    current = await students.current_enrolment(db, student.id)
+    values["enrolment"] = students.enrolment_out(current) if current else None
+    out = StudentOut.model_validate(values)
+    reads: list[str] = []
     data = redact(out, lambda c: allowed.get(c, False), lambda name, meta: reads.append(meta.tag))
     reads = [t for t in reads if t != "gov_id"]  # shown by role, not a sensitive read
     if reads:
@@ -164,7 +166,11 @@ async def list_students(
     if q:
         term = q.strip().lower()
         if any(ch.isdigit() for ch in term):  # numbers match exactly, never fuzzily
-            stmt = stmt.where(Student.search_text.contains(term, autoescape=True))
+            match = Student.search_text.contains(term, autoescape=True)
+            digits = gov_ids.clean(term)
+            if digits.isdigit() and 11 <= len(digits) <= 20:  # a whole PEN or APAAR ID
+                match = match | gov_ids.pen_is(digits) | gov_ids.apaar_is(digits)
+            stmt = stmt.where(match)
         else:
             stmt = stmt.where(
                 Student.search_text.contains(term, autoescape=True)
@@ -1091,7 +1097,8 @@ async def list_tcs(student_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> 
             .order_by(TransferCertificate.created_at)
         )
     ).scalars()
-    return {"items": [leaving.tc_out(t) for t in rows]}
+    ids = await _sees_ids(db, actor, student)
+    return {"items": [leaving.tc_out(t, ids) for t in rows]}
 
 
 @router.post(
@@ -1104,7 +1111,17 @@ async def issue_tc(
     student = await visibility.get_visible(db, actor, TC, student_id)
     await visibility.require_school(actor, TC, student.school_id)
     settings = await people_settings(request, db, actor, student.school_id)
-    return leaving.tc_out(await leaving.issue_tc(db, student, body, settings, actor.account_id))
+    row = await leaving.issue_tc(db, student, body, settings, actor.account_id)
+    return leaving.tc_out(row, await _sees_ids(db, actor, student))
+
+
+async def _sees_ids(db: TenantDB, actor: Actor, student: Student | uuid.UUID) -> bool:
+    """Whether PEN and APAAR ID show in full on this pupil's certificates."""
+    if isinstance(student, uuid.UUID):
+        found = await db.get(Student, student)
+        assert found is not None
+        student = found
+    return await visibility.reaches(db, actor, "people.student.read_ids", student)
 
 
 async def _tc(db: TenantDB, actor: Actor, tc_id: uuid.UUID) -> TransferCertificate:
@@ -1117,7 +1134,7 @@ async def _tc(db: TenantDB, actor: Actor, tc_id: uuid.UUID) -> TransferCertifica
 async def tc_print(tc_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> Response:
     """The certificate as a PDF, to print, sign and stamp."""
     row = await leaving.get_tc(db, tc_id)
-    await visibility.get_visible(db, actor, S_R, row.student_id)
+    student = await visibility.get_visible(db, actor, S_R, row.student_id)
     await audit_download(
         db,
         "people.transfer_certificate",
@@ -1128,7 +1145,7 @@ async def tc_print(tc_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> Respo
         tc_id=row.id,
     )
     return Response(
-        await leaving.tc_pdf(db, row),
+        await leaving.tc_pdf(db, row, await _sees_ids(db, actor, student)),
         media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="TC-{row.id}.pdf"'},
     )
@@ -1139,9 +1156,8 @@ async def tc_print(tc_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> Respo
 )
 async def tc_duplicate(tc_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
     not_during_support(actor)
-    return leaving.tc_out(
-        await leaving.duplicate(db, await _tc(db, actor, tc_id), actor.account_id)
-    )
+    row = await leaving.duplicate(db, await _tc(db, actor, tc_id), actor.account_id)
+    return leaving.tc_out(row, await _sees_ids(db, actor, row.student_id))
 
 
 @router.post("/transfer-certificates/{tc_id}/cancel", dependencies=[require(TC)])
@@ -1151,7 +1167,8 @@ async def tc_cancel(
     not_during_support(actor)
     row = await _tc(db, actor, tc_id)
     await leaving.cancel(db, row, body.reason)
-    out: dict[str, Any] = {"cancelled": leaving.tc_out(row)}
+    ids = await _sees_ids(db, actor, row.student_id)
+    out: dict[str, Any] = {"cancelled": leaving.tc_out(row, ids)}
     if body.reissue:
         student = await db.get(Student, row.student_id)
         assert student is not None
@@ -1168,7 +1185,8 @@ async def tc_cancel(
         out["reissued"] = leaving.tc_out(
             await leaving.issue_tc(
                 db, student, again, settings, actor.account_id, reissue_of=row.id
-            )
+            ),
+            ids,
         )
     return out
 

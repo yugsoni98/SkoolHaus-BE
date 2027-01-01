@@ -30,6 +30,7 @@ from app.modules.admissions.models import (
 from app.modules.admissions.schemas import ApplicationIn, CycleIn, SeatIn
 from app.modules.audit.writer import audit
 from app.modules.identity.normalise import normalise_phone
+from app.modules.people import gov_ids
 from app.modules.people.settings import AdmissionsSettings
 from app.modules.platform.lists import GRADE_CODES, GRADE_ORDER
 from app.modules.platform.models import School
@@ -302,7 +303,7 @@ async def create_application(
         application_number=f"{school.code}/APP/{year.start_date.year}/{seq:04d}",
         grade_level=body.grade_level,
         pool=body.pool,
-        child=body.child.model_dump(mode="json"),
+        child=gov_ids.seal_json(body.child.model_dump(mode="json")),  # PEN, APAAR sealed
         guardians=[g.model_dump(mode="json") for g in body.guardians],
         phone=normalise_phone(phones[0]),
         age_years=years,
@@ -462,7 +463,7 @@ def application_out(a: Application) -> dict[str, Any]:
         "application_number": a.application_number,
         "grade_level": a.grade_level,
         "pool": a.pool,
-        "child": a.child,
+        "child": gov_ids.open_json(a.child, full=False),
         "guardians": a.guardians,
         "status": a.status,
         "defect_note": a.defect_note,

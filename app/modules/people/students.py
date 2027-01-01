@@ -28,6 +28,7 @@ from app.modules.academic.models import (
 from app.modules.academic.years import require_open
 from app.modules.audit.writer import audit, diff, sensitive_names
 from app.modules.identity.models import Person
+from app.modules.people import gov_ids
 from app.modules.people.models import ElectiveChoice, Enrolment, Student
 from app.modules.people.schemas import (
     EnrolmentIn,
@@ -64,8 +65,7 @@ def search_text(person: Person, student: Student) -> str:
         person.middle_name,
         person.last_name,
         student.admission_number,
-        student.pen,
-    ]
+    ]  # PEN is encrypted, so a search by it goes through its index (gov_ids.pen_is)
     return " ".join(p for p in parts if p).lower()
 
 
@@ -416,6 +416,26 @@ def _old_aadhaar(student: Student) -> str | None:
         return "unreadable"
 
 
+def _old_id(student: Student, read: Any) -> str | None:
+    """PEN or APAAR ID as stored, only to fingerprint it for the audit log."""
+    try:
+        value: str | None = read(student)
+        return value
+    except Exception:  # an unreadable old value still lets a new one be set
+        return "unreadable"
+
+
+async def _apaar_taken(db: AsyncSession, student: Student, apaar_id: str) -> bool:
+    """Another pupil of the trust with this APAAR ID. The unique index catches the rest; this
+    also finds one whose index was written under an older key."""
+    other = await db.execute(
+        select(Student.id).where(
+            Student.org_id == student.org_id, gov_ids.apaar_is(apaar_id), Student.id != student.id
+        )
+    )
+    return other.first() is not None
+
+
 async def set_identity(
     db: AsyncSession,
     student: Student,
@@ -427,11 +447,13 @@ async def set_identity(
 ) -> Student:
     changed = []
     old_aadhaar = new_aadhaar = _old_aadhaar(student)
+    old_pen = new_pen = _old_id(student, gov_ids.pen_of)
+    old_apaar = new_apaar = _old_id(student, gov_ids.apaar_of)
     before = {
         "aadhaar": old_aadhaar,
         "name_as_aadhaar": student.name_as_aadhaar,
-        "pen": student.pen,
-        "apaar_id": student.apaar_id,
+        "pen": old_pen,
+        "apaar_id": old_apaar,
     }
     if clear:
         student.aadhaar_enc = student.aadhaar_last4 = None
@@ -450,16 +472,20 @@ async def set_identity(
         student.name_as_aadhaar = name_as_aadhaar
         changed.append("name_as_aadhaar")
     if pen is not None:
-        student.pen = pen
+        new_pen = gov_ids.clean(pen) or None
+        gov_ids.set_pen(student, new_pen)
         changed.append("pen")
     if apaar_id is not None:
-        student.apaar_id = apaar_id
+        new_apaar = gov_ids.clean(apaar_id) or None
+        if new_apaar and await _apaar_taken(db, student, new_apaar):
+            raise Conflict("Another student has that APAAR ID", code="people.apaar_taken")
+        gov_ids.set_apaar(student, new_apaar)
         changed.append("apaar_id")
     after = {
         "aadhaar": new_aadhaar,
         "name_as_aadhaar": student.name_as_aadhaar,
-        "pen": student.pen,
-        "apaar_id": student.apaar_id,
+        "pen": new_pen,
+        "apaar_id": new_apaar,
     }
     try:
         await db.flush()
@@ -708,7 +734,9 @@ def enrolment_out(row: Enrolment) -> dict[str, Any]:
     }
 
 
-def student_values(student: Student, person: Person) -> dict[str, Any]:
+def student_values(student: Student, person: Person, ids: bool = False) -> dict[str, Any]:
+    """The record for StudentOut. PEN and APAAR ID are decrypted only with ids=True, for a
+    reader allowed to see them (people.student.read_ids) or the family's own copy."""
     out = {
         c: getattr(student, c)
         for c in (
@@ -718,8 +746,6 @@ def student_values(student: Student, person: Person) -> dict[str, Any]:
             "admission_number",
             "admission_date",
             "status",
-            "pen",
-            "apaar_id",
             "name_as_aadhaar",
             *PROFILE_FIELDS,
             "left_on",
@@ -733,5 +759,7 @@ def student_values(student: Student, person: Person) -> dict[str, Any]:
         birth_date=person.birth_date,
         gender=person.gender,
         aadhaar=mask_aadhaar(student.aadhaar_last4),
+        pen=gov_ids.pen_of(student) if ids else None,
+        apaar_id=gov_ids.apaar_of(student) if ids else None,
     )
     return out

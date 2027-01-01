@@ -107,7 +107,9 @@ class Settings(BaseSettings):
     # stays until everything has been re-encrypted. Required outside local and test.
     totp_encryption_key: str = ""  # authenticator secrets
     # People (B3)
-    identity_encryption_key: str = ""  # Aadhaar, gateway and message provider secrets
+    # Aadhaar, PEN, APAAR ID, gateway and message provider secrets. PEN and APAAR ID also get
+    # a keyed index made from it, so a lookup tries every key in the list.
+    identity_encryption_key: str = ""
     # Audit: the key for fingerprints of sensitive values in the audit log (HMAC-SHA256).
     # Required outside local and test; changing it means old fingerprints no longer match.
     audit_hash_key: str = ""

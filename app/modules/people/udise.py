@@ -14,6 +14,7 @@ from app.core.crypto import decrypt_field
 from app.core.csvout import safe_cell
 from app.modules.academic.models import AcademicYear, SchoolClass, Section, Stream
 from app.modules.identity.models import Person
+from app.modules.people import gov_ids
 from app.modules.people.models import Enrolment, Guardian, Student, StudentGuardian
 from app.modules.people.students import full_name
 from app.modules.platform.models import School
@@ -166,8 +167,8 @@ async def build(db: AsyncSession, year: AcademicYear, with_aadhaar: bool) -> tup
                     RESULT.get(e.result or "", ""),
                     e.marks_percent if e.marks_percent is not None else "",
                     e.days_attended or "",
-                    s.pen or "",
-                    s.apaar_id or "",
+                    gov_ids.pen_of(s) or "",
+                    gov_ids.apaar_of(s) or "",
                 ]
             ]
         )

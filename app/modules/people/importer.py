@@ -24,7 +24,7 @@ from app.modules.academic.years import require_open
 from app.modules.audit.writer import audit
 from app.modules.identity.models import Person
 from app.modules.identity.normalise import normalise_phone
-from app.modules.people import guardians, leaving
+from app.modules.people import gov_ids, guardians, leaving
 from app.modules.people.models import Enrolment, Guardian, Student, StudentGuardian
 from app.modules.people.schemas import (
     EnrolmentIn,
@@ -430,7 +430,7 @@ async def _add(
         new_to_school=False,  # already the school's students, so board entry rules don't apply
     )
     if r["pen"]:
-        student.pen = r["pen"]
+        gov_ids.set_pen(student, r["pen"])
     return student
 
 
@@ -453,8 +453,8 @@ async def _update(
         ),
         actor_id,
     )
-    if r["pen"] and r["pen"] != student.pen:
-        student.pen = r["pen"]
+    if r["pen"] and not gov_ids.same_pen(student, r["pen"]):
+        gov_ids.set_pen(student, r["pen"])
     place = (
         await db.execute(
             select(Enrolment).where(
