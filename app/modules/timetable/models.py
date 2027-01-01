@@ -19,6 +19,11 @@ class BellSchedule(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     days: Mapped[list[Any]]
     periods: Mapped[list[Any]]  # [{"n": 1, "start": "08:00", "end": "08:40"}, {"break": ...}]
     is_default: Mapped[bool] = mapped_column(default=False)
+    # days that run on a shorter list of periods, such as a Saturday half day
+    half_days: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"), default=list)
+    half_day_periods: Mapped[list[Any]] = mapped_column(
+        server_default=text("'[]'::jsonb"), default=list
+    )
 
 
 class Room(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):

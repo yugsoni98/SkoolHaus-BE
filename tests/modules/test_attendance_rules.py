@@ -109,7 +109,8 @@ async def test_staff_leave_skips_off_days_and_keeps_presence(client: AsyncClient
     body = ok.json()
     assert body["status"] == "approved"
     assert body["clashes"] == [str(tuesday)]
-    assert str(sunday) in body["days_off"] and str(holiday) in body["days_off"]
+    assert str(sunday) in body["days_off"]
+    assert str(holiday) in body["days_off"]
     # Mon, Wed, Fri, Sat are school days here; Tue was present, Thu a holiday, Sun off
     assert body["days_marked"] == 4
     assert (await _day(client, hr, setup, monday, prof["id"]))["status"] == "leave"
