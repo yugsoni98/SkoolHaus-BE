@@ -35,6 +35,21 @@ location /iclock/ {
 }
 ```
 
+## Punches and the machine's clock
+
+A batch is answered `OK: n`, n being the lines read. A batch past 512 KB, or with more than
+2,000 new punches, is read only in part: the answer counts only what was read and the
+machine's stamp isn't moved on, so it sends the rest again (lines already kept are skipped).
+
+Punches dated more than `punch_future_minutes` (30 by default) ahead of the server's clock,
+or dated before the machine was added, are kept but not counted, since the machine's clock
+is wrong; the devices screen shows how many. Set the machine's date and time to fix it.
+
+Taps within `punch_double_tap_minutes` (2 by default) are one punch. A day with one punch is
+an in with no out, shown as missing out once the day is over. Late is worked out from
+`staff_day_starts` and `staff_late_grace_minutes` (10 by default). When a user id on the
+machine is matched to a person, the punches it sent earlier make that person's days.
+
 Not yet checked against a real machine: the handshake options and the punch line layout
 follow the published push protocol and common open-source servers. Test with one machine
 before rolling out.
