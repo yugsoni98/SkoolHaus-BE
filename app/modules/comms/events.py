@@ -1,6 +1,7 @@
 """Automatic messages: an absence alert when a pupil is marked absent (withdrawn if the
-mark is corrected before it goes), a receipt when a payment is taken, and fee reminders
-a few days before and after a due date. Each goes once per event and person."""
+mark is corrected before it goes), a receipt when a payment is taken, fee reminders
+a few days before and after a due date, and word that results are published. Each goes
+once per event and person."""
 
 import uuid
 from datetime import date, timedelta
@@ -119,6 +120,33 @@ async def payment_receipt(db: AsyncSession, payload: dict[str, Any]) -> None:
         },
         cfg,
         f"receipt:{payload['payment_id']}",
+    )
+
+
+@on("exams.results.published", queue="messages")
+async def results_published(db: AsyncSession, payload: dict[str, Any]) -> None:
+    """Tells families their children's results are out: a notice in the app (with a push
+    where the app is installed) and, where the school's exam settings pick it, SMS or
+    WhatsApp for parents without the app."""
+    from app.modules.comms import notices
+    from app.modules.platform import settings_store
+
+    school_id = uuid.UUID(payload["school_id"])
+    org = maybe_tenant()
+    if org is None or not await module_on(db, school_id, "comms"):
+        return
+    registry = _registry()
+    exams = await settings_store.read(db, registry, org.org_id, school_id, "exams")
+    if not exams.results_notice:
+        return
+    cfg: CommsSettings = await settings_store.read(db, registry, org.org_id, school_id, "comms")
+    await notices.results_published(
+        db,
+        uuid.UUID(payload["plan_id"]),
+        list(payload.get("section_ids") or []),
+        str(payload.get("round") or ""),
+        cfg,
+        bool(exams.results_by_sms_whatsapp),
     )
 
 

@@ -92,6 +92,9 @@ class Settings(BaseSettings):
         '{"to": "{to_digits}", "sender": "{sender}", "template_id": "{dlt_template_id}", '
         '"message": "{text}"}'
     )
+    # Notices and results announcements by SMS or WhatsApp go only through a school's test
+    # mode provider until this is switched on, once the school's real accounts are checked.
+    comms_broadcast_live: bool = False
     jwt_private_key_pem: str = ""
     jwt_previous_public_keys_pem: list[str] = []
     jwt_key_file: str = ".keys/jwt_ed25519.pem"

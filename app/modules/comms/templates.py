@@ -25,7 +25,14 @@ VAR = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
 SMS_MAX_VARS = 5
 SMS_MAX_VALUE = 30
 
-KEYS = ("absence_alert", "fee_due", "fee_overdue", "payment_receipt", "notice")
+KEYS = (
+    "absence_alert",
+    "fee_due",
+    "fee_overdue",
+    "payment_receipt",
+    "notice",
+    "results_published",
+)
 
 BUILT_IN: dict[tuple[str, str], tuple[str | None, str]] = {
     ("absence_alert", "en"): (
@@ -66,6 +73,14 @@ BUILT_IN: dict[tuple[str, str], tuple[str | None, str]] = {
     ),
     ("notice", "en"): ("New notice", "{{school}}: {{title}}. Open the app to read it."),
     ("notice", "hi"): ("नई सूचना", "{{school}}: {{title}}। पढ़ने के लिए ऐप खोलें।"),
+    ("results_published", "en"): (
+        "Results published",
+        "{{school}}: {{student}}'s {{exam}} results are out. Open the app to see the report card.",
+    ),
+    ("results_published", "hi"): (
+        "परिणाम घोषित",
+        "{{school}}: {{student}} का {{exam}} परिणाम घोषित हो गया है। रिपोर्ट कार्ड देखने के लिए ऐप खोलें।",
+    ),
 }
 
 

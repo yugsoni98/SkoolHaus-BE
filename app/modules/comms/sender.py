@@ -29,6 +29,21 @@ from app.modules.people.models import ConsentRecord, Guardian, Student, StudentG
 
 IST = ZoneInfo("Asia/Kolkata")
 PURPOSE = "comms"
+# Messages sent to many families at once; by SMS or WhatsApp they go only in test mode
+# until comms_broadcast_live is switched on.
+BROADCASTS = ("notice", "results_published")
+NOT_LIVE = "notices go by SMS or WhatsApp in test mode only"
+
+
+def broadcast_held(key: str, channel: str, provider: str) -> bool:
+    from app.core.config import get_settings
+
+    return (
+        key in BROADCASTS
+        and channel in ("sms", "whatsapp")
+        and provider not in ("test", "fake")
+        and not get_settings().comms_broadcast_live
+    )
 
 
 @dataclass(frozen=True)
@@ -150,7 +165,7 @@ async def _usable(
     school_id: uuid.UUID,
     key: str,
 ) -> tuple[templates.Resolved, str] | None:
-    if channel not in have:
+    if channel not in have or broadcast_held(key, channel, have[channel].provider):
         return None
     address: str | None = None
     if channel == "push":
@@ -272,6 +287,9 @@ async def deliver(db: AsyncSession, m: Message, settings: CommsSettings) -> None
     p = have.get(m.channel)
     if p is None:
         m.status, m.reason = "failed", "provider switched off"
+        return
+    if broadcast_held(m.key, m.channel, p.provider):
+        m.status, m.reason = "skipped", NOT_LIVE
         return
     tpl = await templates.resolve(db, m.org_id, m.school_id, m.key, m.channel, [m.language])
     if tpl is None:
