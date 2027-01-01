@@ -219,3 +219,26 @@ class DataRequest(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     decided_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
     decided_at: Mapped[datetime | None] = mapped_column(default=None)
     copy_file_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+
+
+class GuardianMatchFlag(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    """An import or admission found a guardian on record with the same phone but another
+    name or relation. A new guardian was made instead of linking the child to a stranger;
+    staff confirm they are different people or merge the two."""
+
+    __tablename__ = "guardian_match_flag"
+
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("student.id", ondelete="CASCADE"), index=True
+    )
+    guardian_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("guardian.id", ondelete="CASCADE"), index=True
+    )  # the one just made
+    other_guardian_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("guardian.id", ondelete="CASCADE"), index=True
+    )  # the one already on record
+    reason: Mapped[str] = mapped_column(String(24))  # other_name, other_relation
+    source: Mapped[str] = mapped_column(String(12))  # import, admission
+    status: Mapped[str] = mapped_column(String(10), default="open")  # open, separate, merged
+    resolved_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    resolved_at: Mapped[datetime | None] = mapped_column(default=None)

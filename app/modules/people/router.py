@@ -15,7 +15,7 @@ from app.core.http.deps import TenantDB
 from app.core.http.errors import Forbidden, NotFound, ValidationFailed
 from app.core.http.pagination import page_from_rows, paginate
 from app.core.http.sensitive import redact
-from app.modules.academic.models import AcademicYear, Section
+from app.modules.academic.models import AcademicYear, PromotionMap, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.access.service import check_owner_target
 from app.modules.audit.writer import audit, audit_download
@@ -36,6 +36,7 @@ from app.modules.people.models import (
     DataRequest,
     Enrolment,
     Guardian,
+    GuardianMatchFlag,
     StaffProfile,
     Student,
     StudentGuardian,
@@ -533,6 +534,80 @@ async def remove_link(
     return {"items": await _student_links(db, actor, student)}
 
 
+# Possible same family --------------------------------------------------------------
+
+
+class FlagResolveIn(BaseModel):
+    action: Literal["separate", "merge"]
+
+
+async def _flag_guardian(db: TenantDB, guardian_id: uuid.UUID) -> dict[str, Any]:
+    g = await db.get(Guardian, guardian_id)
+    if g is None:
+        return {"id": str(guardian_id), "name": None, "phones": [], "children": 0}
+    p = await db.get(Person, g.person_id)
+    n = (
+        await db.execute(select(StudentGuardian.id).where(StudentGuardian.guardian_id == g.id))
+    ).all()
+    return {
+        "id": str(g.id),
+        "name": " ".join(x for x in (p.first_name, p.last_name) if x) if p else None,
+        "phones": g.phones,
+        "children": len(n),
+        "signs_in": g.account_id is not None,
+    }
+
+
+async def _flag_out(db: TenantDB, f: GuardianMatchFlag) -> dict[str, Any]:
+    student = await db.get(Student, f.student_id)
+    person = await db.get(Person, student.person_id) if student else None
+    return {
+        "id": str(f.id),
+        "status": f.status,
+        "reason": f.reason,
+        "source": f.source,
+        "created_at": f.created_at.isoformat(),
+        "resolved_at": f.resolved_at.isoformat() if f.resolved_at else None,
+        "student": {
+            "id": str(f.student_id),
+            "name": students.full_name(person) if person else None,
+            "admission_number": student.admission_number if student else None,
+        },
+        "guardian": await _flag_guardian(db, f.guardian_id),
+        "other": await _flag_guardian(db, f.other_guardian_id),
+    }
+
+
+@router.get("/guardian-flags", dependencies=[require(G_R)])
+async def list_guardian_flags(
+    actor: CurrentActor,
+    db: TenantDB,
+    school_id: uuid.UUID,
+    status: Literal["open", "separate", "merged"] | None = "open",
+) -> dict[str, Any]:
+    """Guardians an import or admission made beside one with the same phone, for staff to
+    confirm as different people or merge."""
+    await visibility.require_school(actor, G_R, school_id)
+    stmt = select(GuardianMatchFlag).where(GuardianMatchFlag.school_id == school_id)
+    if status:
+        stmt = stmt.where(GuardianMatchFlag.status == status)
+    rows = (
+        await db.execute(stmt.order_by(GuardianMatchFlag.created_at.desc()).limit(500))
+    ).scalars()
+    return {"items": [await _flag_out(db, f) for f in rows]}
+
+
+@router.post("/guardian-flags/{flag_id}/resolve", dependencies=[require(G_W)])
+async def resolve_guardian_flag(
+    flag_id: uuid.UUID, body: FlagResolveIn, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    not_during_support(actor)
+    f = await db.get(GuardianMatchFlag, flag_id)
+    if f is None or not actor.scope_for(G_W).covers_school(f.school_id):
+        raise NotFound(code="record.not_found")
+    return await _flag_out(db, await guardians.resolve_flag(db, f, body.action, actor.account_id))
+
+
 @router.get("/students/{student_id}/siblings", dependencies=[require(S_R)])
 async def siblings(student_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, object]:
     """Children who share a guardian, across the trust's schools. Siblings the caller can't
@@ -981,17 +1056,36 @@ async def tc_cancel(
 
 @router.post("/years/{year_id}/promote", dependencies=[require("people.student.promote")])
 async def promote(
-    year_id: uuid.UUID, body: PromoteIn, actor: CurrentActor, db: TenantDB
+    year_id: uuid.UUID, body: PromoteIn, request: Request, actor: CurrentActor, db: TenantDB
 ) -> dict[str, Any]:
+    """Dry run by default: the classes, where each moves, and how many pupils move, are held
+    back, pass out or wait unplaced. With no rollover yet the dry run previews it."""
     not_during_support(actor)
     year = await db.get(AcademicYear, year_id)
-    to_year = await db.get(AcademicYear, body.to_year_id)
-    if year is None or to_year is None:
+    if year is None:
         raise NotFound(code="record.not_found")
     await visibility.require_school(actor, "people.student.promote", year.school_id)
-    return await leaving.promote(
-        db, year, to_year, set(body.detain), body.dry_run, actor.account_id
+    to_year: AcademicYear | None = None
+    if body.to_year_id is not None:
+        to_year = await db.get(AcademicYear, body.to_year_id)
+        if to_year is None:
+            raise NotFound(code="record.not_found")
+    else:
+        rolled = (
+            await db.execute(
+                select(PromotionMap.to_year_id).where(PromotionMap.from_year_id == year.id).limit(1)
+            )
+        ).scalar_one_or_none()
+        to_year = await db.get(AcademicYear, rolled) if rolled else None
+    settings = await people_settings(request, db, actor, year.school_id)
+    choices = leaving.Choices(
+        detain=set(body.detain),
+        promote_anyway=set(body.promote_anyway),
+        leaving_class_ids=set(body.leaving_class_ids),
+        early_reason=body.early_reason,
+        last_class=settings.last_class,
     )
+    return await leaving.promote(db, year, to_year, choices, body.dry_run, actor.account_id)
 
 
 # Import and export --------------------------------------------------------------------
@@ -1014,16 +1108,21 @@ async def import_students(
     else:
         text = raw.decode("utf-8-sig", errors="replace")
     good, errors = await importer.check(db, year, text)
+    counts = {
+        "to_add": sum(1 for r in good if r["mode"] == "add"),
+        "to_update": sum(1 for r in good if r["mode"] == "update"),
+    }
     if errors or check_only:
         return {
             "saved": 0,
             "valid_rows": len(good),
+            **counts,
             "errors": errors[:200],
             "error_count": len(errors),
         }
     settings = await people_settings(request, db, actor, year.school_id)
-    saved = await importer.save(db, year, good, settings, actor.account_id)
-    return {"saved": saved, "valid_rows": len(good), "errors": [], "error_count": 0}
+    done = await importer.save(db, year, good, settings, actor.account_id)
+    return {"valid_rows": len(good), **counts, **done, "errors": [], "error_count": 0}
 
 
 @router.get("/import/template", dependencies=[require("people.import")])

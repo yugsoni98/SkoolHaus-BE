@@ -143,7 +143,11 @@ async def test_from_enquiry_to_transfer_certificate(client: AsyncClient) -> None
         await client.post(
             f"{P}/years/{year['id']}/promote",
             headers=principal,
-            json={"to_year_id": nxt, "dry_run": False},
+            json={
+                "to_year_id": nxt,
+                "dry_run": False,
+                "early_reason": "The test year runs past today",
+            },
         )
     ).json()
     assert promoted["counts"]["promoted"] == 1

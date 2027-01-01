@@ -1,6 +1,10 @@
 """Bring existing students and guardians in from a CSV: check every row first, then save all
 rows or none. Dates may be 2014-05-10 or 10-05-2014 / 10/05/2014 (day first, as Indian
-registers write them)."""
+registers write them).
+
+A row whose admission number is already a pupil of the school updates that pupil, so the
+student list can be downloaded, corrected and brought back. The check walks the same steps
+as the save (seats, roll numbers, guardians), so a file the check passes saves."""
 
 import csv
 import io
@@ -14,14 +18,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.http.errors import ValidationFailed
 from app.modules.academic.models import AcademicYear, SchoolClass, Section
+from app.modules.academic.years import require_open
 from app.modules.audit.writer import audit
 from app.modules.identity.models import Person
 from app.modules.identity.normalise import normalise_phone
-from app.modules.people import guardians
-from app.modules.people.models import Student
-from app.modules.people.schemas import EnrolmentIn, GuardianIn, LinkIn, StudentIn
+from app.modules.people import guardians, leaving
+from app.modules.people.models import Enrolment, Guardian, Student, StudentGuardian
+from app.modules.people.schemas import (
+    EnrolmentIn,
+    EnrolmentPatch,
+    GuardianIn,
+    GuardianPatch,
+    StudentIn,
+    StudentPatch,
+)
 from app.modules.people.settings import PeopleSettings
-from app.modules.people.students import create
+from app.modules.people.students import change_enrolment, create, enrol, update
 
 MAX_ROWS = 5000
 REQUIRED = {"first_name", "birth_date", "gender", "class", "section"}
@@ -36,6 +48,13 @@ GENDERS = {
     "transgender": "transgender",
 }
 CATEGORIES = {"general": "general", "gen": "general", "sc": "sc", "st": "st", "obc": "obc"}
+YES = {
+    "yes": True, "y": True, "true": True, "1": True,
+    "no": False, "n": False, "false": False, "0": False,
+}  # fmt: skip
+STATUSES = {"enrolled", "left", "passed_out"}
+CORRECTED = "Corrected in the imported student file"
+LEFT_REASON = "Marked as left in the imported student file"
 GUARDIANS = (
     ("father", "father_name", "father_phone"),
     ("mother", "mother_name", "mother_phone"),
@@ -99,6 +118,11 @@ def parse_date(raw: str) -> date:
     return date.fromisoformat(raw)
 
 
+def _split(name: str) -> tuple[str, str | None]:
+    first, _, last = name.strip().partition(" ")
+    return first, last.strip() or None
+
+
 async def check(
     db: AsyncSession, year: AcademicYear, text: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -106,8 +130,9 @@ async def check(
         raise ValidationFailed(
             "The file is too large; send at most 2 MB", code="people.import_size"
         )
+    require_open(year)
     reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff").strip()))
-    fields = {f.strip().lower() for f in (reader.fieldnames or [])}
+    fields = {f.strip().lower() for f in (reader.fieldnames or []) if f}
     if not fields >= REQUIRED:
         raise ValidationFailed(
             "The first line must name at least the columns " + ", ".join(sorted(REQUIRED)),
@@ -130,42 +155,66 @@ async def check(
     for c in year_classes:
         classes[class_key(c.grade_level)] = c
     names = ", ".join((c.name or {}).get("en") or c.grade_level for c in year_classes)
-    sections = {
-        (s.class_id, section_key(s.name)): s
-        for s in (await db.execute(select(Section).where(Section.year_id == year.id))).scalars()
-    }
-    taken_numbers = set(
-        (
-            await db.execute(
-                select(Student.admission_number).where(Student.school_id == year.school_id)
-            )
-        ).scalars()
+    all_sections = list(
+        (await db.execute(select(Section).where(Section.year_id == year.id))).scalars()
     )
-    existing = {
-        (p.first_name.lower(), (p.last_name or "").lower(), p.birth_date)
-        for p in (
+    sections = {(s.class_id, section_key(s.name)): s for s in all_sections}
+    section_by_id = {s.id: s for s in all_sections}
+    # Pupils of the school by admission number, with their place in this year if any.
+    on_record: dict[str, tuple[Student, Person]] = {
+        st.admission_number: (st, p)
+        for st, p in (
             await db.execute(
-                select(Person)
-                .join(Student, Student.person_id == Person.id)
+                select(Student, Person)
+                .join(Person, Person.id == Student.person_id)
                 .where(Student.school_id == year.school_id)
             )
-        ).scalars()
+        ).all()
     }
+    places: dict[Any, Enrolment] = {
+        e.student_id: e
+        for e in (await db.execute(select(Enrolment).where(Enrolment.year_id == year.id))).scalars()
+    }
+    existing = {
+        (p.first_name.lower(), (p.last_name or "").lower(), p.birth_date)
+        for st, p in on_record.values()
+    }
+    # Seats and roll numbers as the save will find them, row after row.
+    seats: dict[Any, int] = {s.id: 0 for s in all_sections}
+    rolls: dict[tuple[Any, int], Any] = {}
+    for e in places.values():
+        if e.status == "active":
+            seats[e.section_id] = seats.get(e.section_id, 0) + 1
+        if e.roll_number is not None:
+            rolls[(e.section_id, e.roll_number)] = e.student_id
     good, errors = [], []
     seen_numbers: set[str] = set()
     seen_people: set[tuple[str, str, date]] = set()
+    today = date.today()
     for line, raw in enumerate(reader, start=2):
         if line - 1 > MAX_ROWS:
             raise ValidationFailed(
                 f"Send at most {MAX_ROWS} students at a time", code="people.import_rows"
             )
-        row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items()}
+        # Cells beyond the named columns (DictReader files them under None) are left out.
+        row = {
+            k.strip().lower(): (v or "").strip() if isinstance(v, str) or v is None else ""
+            for k, v in raw.items()
+            if k is not None
+        }
         problems: list[str] = []
+        number = row.get("admission_number") or None
+        found = on_record.get(number) if number else None
+        mode = "update" if found else "add"
+        student = found[0] if found else None
+        place = places.get(student.id) if student else None
         try:
             birth = parse_date(row["birth_date"])
         except ValueError:
             problems.append("birth_date must look like 2014-05-10 or 10-05-2014")
             birth = None
+        if birth and birth >= today:
+            problems.append("birth_date must be in the past")
         gender = GENDERS.get(row["gender"].lower())
         if gender is None:
             problems.append("gender must be M, F or T")
@@ -190,32 +239,59 @@ async def check(
                 f"class {row['class']} has no section {raw_section or '(blank)'}"
                 + (f"; it has {', '.join(have)}" if have else "; it has no sections yet")
             )
-        number = row.get("admission_number") or None
-        if number and (number in taken_numbers or number in seen_numbers):
-            problems.append(f"admission number {number} is already used")
+        if number and number in seen_numbers:
+            problems.append(f"admission number {number} appears twice in the file")
+        if number and len(number) > 40:
+            problems.append("admission_number can be at most 40 characters")
         if number:
             seen_numbers.add(number)
         if not row["first_name"]:
             problems.append("first_name is required")
+        for col, most in (("first_name", 100), ("last_name", 100), ("mother_tongue", 10)):
+            if len(row.get(col, "")) > most:
+                problems.append(f"{col} can be at most {most} characters")
+        if len(row.get("pen", "")) > 20:
+            problems.append("pen can be at most 20 characters")
         key = (row["first_name"].lower(), row.get("last_name", "").lower(), birth)
-        if birth and (key in existing or key in seen_people):
+        if birth and ((mode == "add" and key in existing) or key in seen_people):
             problems.append("a student with this name and date of birth is already here")
         if birth:
             seen_people.add(key)  # type: ignore[arg-type]
         category = row.get("social_category", "").lower()
         if category and category not in CATEGORIES:
             problems.append("social_category must be General, SC, ST or OBC")
+        rte_raw = row.get("rte", "").lower()
+        if rte_raw and rte_raw not in YES:
+            problems.append("rte must be yes or no")
+        status = row.get("status", "").lower().replace(" ", "_")
+        if status and status not in STATUSES:
+            problems.append("status must be enrolled, left or passed_out")
+        elif mode == "add" and status and status != "enrolled":
+            problems.append("a new student must be enrolled; record leaving afterwards")
+        elif student and status and status != student.status:
+            if not (student.status == "enrolled" and status == "left"):
+                problems.append(
+                    f"status can only change from enrolled to left here; this student is "
+                    f"{student.status.replace('_', ' ')}"
+                )
+            elif today < student.admission_date:
+                problems.append("a student can't leave before the admission date")
         people = []
         for relation, name_col, phone_col in GUARDIANS:
             name, phone = row.get(name_col, ""), row.get(phone_col, "")
             if not name:
                 continue
+            first, last = _split(name)
+            if len(first) > 100 or len(last or "") > 100:
+                problems.append(f"{name_col} is too long")
             try:
                 people.append(
                     {
                         "relation": relation,
-                        "name": name,
+                        "first_name": first,
+                        "last_name": last,
                         "phone": normalise_phone(phone) if phone else None,
+                        "phone_given": phone_col in row,
                     }
                 )
             except ValidationFailed:
@@ -226,9 +302,43 @@ async def check(
                 admitted = parse_date(row["admission_date"])
             except ValueError:
                 problems.append("admission_date must look like 2024-04-01 or 01-04-2024")
-        roll = row.get("roll_number") or None
-        if roll and not roll.isdigit():
-            problems.append("roll_number must be a number")
+        roll_raw = row.get("roll_number", "")
+        if roll_raw.endswith(".0") and roll_raw[:-2].isdigit():
+            roll_raw = roll_raw[:-2]  # a spreadsheet's 3.0
+        if roll_raw and not (roll_raw.isdigit() and 1 <= int(roll_raw) <= 999):
+            problems.append("roll_number must be a number from 1 to 999")
+        roll = int(roll_raw) if roll_raw.isdigit() and 1 <= int(roll_raw) <= 999 else None
+        leaves = bool(student and status == "left" and student.status == "enrolled")
+        if not problems and section is not None:
+            # Where the pupil will sit after this row, exactly as the save moves them.
+            sid = student.id if student else ("new", line)
+            placed = mode == "add" or (student is not None and student.status == "enrolled")
+            before = place.section_id if place else None
+            after = section.id if placed and not leaves else before
+            if leaves and place is not None and place.status == "active":
+                seats[place.section_id] -= 1
+            elif after is not None and after != before:
+                if seats.get(after, 0) >= section.hard_limit:
+                    problems.append(
+                        f"section {section.name} of {row['class']} is full "
+                        f"({section.hard_limit} students)"
+                    )
+                else:
+                    if before is not None and place is not None and place.status == "active":
+                        seats[before] -= 1
+                    seats[after] = seats.get(after, 0) + 1
+            if not problems and after is not None and not leaves:
+                old_roll = place.roll_number if place else None
+                new_roll = roll if roll is not None else (old_roll if after == before else None)
+                holder = rolls.get((after, new_roll)) if new_roll else None
+                if new_roll and holder is not None and holder != sid:
+                    name_ = section_by_id[after].name
+                    problems.append(f"roll number {new_roll} is taken in section {name_}")
+                else:
+                    if before is not None and old_roll is not None:
+                        rolls.pop((before, old_roll), None)
+                    if new_roll:
+                        rolls[(after, new_roll)] = sid
         if problems:
             errors.append({"line": line, "problems": problems})
             continue
@@ -237,6 +347,8 @@ async def check(
         good.append(
             {
                 "line": line,
+                "mode": mode,
+                "student_id": student.id if student else None,
                 "first_name": row["first_name"],
                 "last_name": row.get("last_name") or None,
                 "birth_date": birth,
@@ -244,14 +356,161 @@ async def check(
                 "section_id": section.id,
                 "admission_number": number,
                 "admission_date": admitted,
-                "roll_number": int(roll) if roll else None,
+                "roll_number": roll,
                 "social_category": CATEGORIES.get(category) if category else None,
                 "mother_tongue": row.get("mother_tongue") or None,
                 "pen": row.get("pen") or None,
+                "rte": YES.get(rte_raw) if rte_raw else None,
+                "leaves": leaves,
                 "guardians": people,
             }
         )
     return good, errors
+
+
+async def _add(
+    db: AsyncSession,
+    year: AcademicYear,
+    r: dict[str, Any],
+    settings: PeopleSettings,
+    actor_id: uuid.UUID | None,
+) -> Student:
+    student, _ = await create(
+        db,
+        StudentIn(
+            school_id=year.school_id,
+            first_name=r["first_name"],
+            last_name=r["last_name"],
+            birth_date=r["birth_date"],
+            gender=r["gender"],
+            admission_date=r["admission_date"] or year.start_date,
+            admission_number=r["admission_number"],
+            social_category=r["social_category"],
+            mother_tongue=r["mother_tongue"],
+            enrolment=EnrolmentIn(
+                section_id=r["section_id"],
+                roll_number=r["roll_number"],
+                rte=bool(r["rte"]),
+                joined_on=max(
+                    year.start_date, min(r["admission_date"] or year.start_date, year.end_date)
+                ),
+                previous_status="same_school",
+            ),
+        ),
+        settings,
+        actor_id,
+        new_to_school=False,  # already the school's students, so board entry rules don't apply
+    )
+    if r["pen"]:
+        student.pen = r["pen"]
+    return student
+
+
+async def _update(
+    db: AsyncSession, year: AcademicYear, r: dict[str, Any], actor_id: uuid.UUID | None
+) -> Student:
+    student = await db.get(Student, r["student_id"])
+    assert student is not None
+    await update(
+        db,
+        student,
+        StudentPatch(
+            first_name=r["first_name"],
+            last_name=r["last_name"],
+            birth_date=r["birth_date"],
+            gender=r["gender"],
+            social_category=r["social_category"],
+            mother_tongue=r["mother_tongue"],
+            reason=CORRECTED,
+        ),
+        actor_id,
+    )
+    if r["pen"] and r["pen"] != student.pen:
+        student.pen = r["pen"]
+    place = (
+        await db.execute(
+            select(Enrolment).where(
+                Enrolment.student_id == student.id, Enrolment.year_id == year.id
+            )
+        )
+    ).scalar_one_or_none()
+    enrolled = student.status == "enrolled"
+    if r["leaves"]:
+        await leaving.leave(db, student, date.today(), LEFT_REASON, "left", actor_id)
+    elif place is not None:
+        moved = enrolled and place.section_id != r["section_id"]
+        patch = EnrolmentPatch(
+            section_id=r["section_id"] if moved else None,
+            roll_number=r["roll_number"],
+            rte=r["rte"],
+        )
+        if moved or patch.roll_number is not None or patch.rte is not None:
+            await change_enrolment(db, place, patch, actor_id)
+    elif enrolled:
+        await enrol(
+            db,
+            student,
+            EnrolmentIn(
+                section_id=r["section_id"],
+                roll_number=r["roll_number"],
+                rte=bool(r["rte"]),
+                joined_on=max(year.start_date, min(date.today(), year.end_date)),
+                previous_status="same_school",
+            ),
+            actor_id,
+            new_to_school=False,
+        )
+    return student
+
+
+async def _family(
+    db: AsyncSession, student: Student, people: list[dict[str, Any]], actor_id: uuid.UUID | None
+) -> int:
+    """Guardians as the row names them. One already linked in that relation is corrected in
+    place (the same person, a fixed spelling or a new number); anyone else is matched or
+    added. Returns how many "possible same family" flags were raised."""
+    flags = 0
+    for i, g in enumerate(people):
+        current = (
+            await db.execute(
+                select(Guardian, Person)
+                .join(StudentGuardian, StudentGuardian.guardian_id == Guardian.id)
+                .join(Person, Person.id == Guardian.person_id)
+                .where(
+                    StudentGuardian.student_id == student.id,
+                    StudentGuardian.relation == g["relation"],
+                )
+            )
+        ).first()
+        if current is not None:
+            guardian, person = current
+            patch = GuardianPatch()
+            if guardians.name_key(person.first_name, person.last_name) != guardians.name_key(
+                g["first_name"], g["last_name"]
+            ):
+                patch.first_name, patch.last_name = g["first_name"], g["last_name"] or ""
+            if g["phone"] and g["phone"] not in guardian.phones[:1]:
+                patch.phones = [g["phone"], *[p for p in guardian.phones[1:] if p != g["phone"]]][
+                    :3
+                ]
+            if patch.first_name or patch.phones:
+                await guardians.change(db, guardian, patch, actor_id)
+            continue
+        _, raised = await guardians.attach(
+            db,
+            student,
+            GuardianIn(
+                first_name=g["first_name"],
+                last_name=g["last_name"],
+                phones=[g["phone"]] if g["phone"] else [],
+            ),
+            g["relation"],
+            i == 0,
+            "import",
+            actor_id,
+        )
+        flags += raised
+    return flags
 
 
 async def save(
@@ -260,60 +519,22 @@ async def save(
     rows: list[dict[str, Any]],
     settings: PeopleSettings,
     actor_id: uuid.UUID | None,
-) -> int:
+) -> dict[str, int]:
+    require_open(year)
+    added = updated = flags = 0
     for r in rows:
-        student, _ = await create(
-            db,
-            StudentIn(
-                school_id=year.school_id,
-                first_name=r["first_name"],
-                last_name=r["last_name"],
-                birth_date=r["birth_date"],
-                gender=r["gender"],
-                admission_date=r["admission_date"] or year.start_date,
-                admission_number=r["admission_number"],
-                social_category=r["social_category"],
-                mother_tongue=r["mother_tongue"],
-                enrolment=EnrolmentIn(
-                    section_id=r["section_id"],
-                    roll_number=r["roll_number"],
-                    joined_on=max(
-                        year.start_date, min(r["admission_date"] or year.start_date, year.end_date)
-                    ),
-                    previous_status="same_school",
-                ),
-            ),
-            settings,
-            actor_id,
-            new_to_school=False,  # already the school's students, so board entry rules don't apply
-        )
-        if r["pen"]:
-            student.pen = r["pen"]
-        for i, g in enumerate(r["guardians"]):
-            found = await guardians.find_by_phone(db, g["phone"]) if g["phone"] else []
-            first, _, last = g["name"].partition(" ")
-            guardian = (
-                found[0]
-                if found
-                else await guardians.create(
-                    db,
-                    year.org_id,
-                    GuardianIn(
-                        first_name=first,
-                        last_name=last or None,
-                        phones=[g["phone"]] if g["phone"] else [],
-                    ),
-                    actor_id,
-                )
-            )
-            await guardians.link(
-                db, student, guardian, LinkIn(relation=g["relation"], is_primary=i == 0), actor_id
-            )
+        if r["mode"] == "update":
+            student = await _update(db, year, r, actor_id)
+            updated += 1
+        else:
+            student = await _add(db, year, r, settings, actor_id)
+            added += 1
+        flags += await _family(db, student, r["guardians"], actor_id)
     await audit(
         db,
         "people.import.saved",
         target_type="academic_year",
         target_id=year.id,
-        changes={"students": len(rows)},
+        changes={"students": len(rows), "added": added, "updated": updated, "flags": flags},
     )
-    return len(rows)
+    return {"saved": len(rows), "added": added, "updated": updated, "flags": flags}

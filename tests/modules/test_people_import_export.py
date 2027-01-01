@@ -109,7 +109,8 @@ async def test_import_checks_every_row_then_saves_all_or_none(client: AsyncClien
     again = (
         await client.post(url, headers=owner, params={"year_id": year["id"]}, content=_csv(rows))
     ).json()
-    assert again["error_count"] == 2
+    # The same file again updates the two pupils instead of refusing them.
+    assert (again["error_count"], again["to_add"], again["to_update"]) == (0, 0, 2)
 
 
 async def test_udise_export_codes_and_aadhaar_rules(client: AsyncClient) -> None:

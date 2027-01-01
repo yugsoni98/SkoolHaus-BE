@@ -14,6 +14,18 @@ class PeopleSettings(BaseModel):
     employee_code_pattern: str = "{short}-E{seq:04d}"
     # Days the school gives itself to answer a family's data request.
     data_request_days: int = Field(30, ge=1, le=90)
+    # The school's last class: its pupils pass out at the end-of-year promotion. Blank means
+    # class 12. Other classes move up, or wait unplaced when next year has no class for them.
+    last_class: str | None = Field(default=None, max_length=8)
+
+    @field_validator("last_class")
+    @classmethod
+    def _grade(cls, v: str | None) -> str | None:
+        from app.modules.platform.lists import GRADE_CODES
+
+        if v is not None and v not in GRADE_CODES:
+            raise ValueError("use a grade code such as 8, 10 or 12")
+        return v
 
     @field_validator("admission_number_pattern", "tc_serial_pattern", "employee_code_pattern")
     @classmethod
