@@ -5,7 +5,7 @@ import uuid
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, ForeignKey, Integer, String, UniqueConstraint, text
+from sqlalchemy import BigInteger, ForeignKey, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db.base import ActorMixin, Base, IdMixin, OrgScoped, SchoolScoped, TimestampMixin
@@ -126,7 +126,15 @@ class Invoice(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     __tablename__ = "invoice"
     __table_args__ = (
         UniqueConstraint("school_id", "number"),
-        UniqueConstraint("student_id", "instalment_id"),
+        # One live invoice per pupil and instalment; a voided one (say, for the time a pupil
+        # was away) doesn't stop the instalment being billed again once they are back.
+        Index(
+            "uq_invoice_student_id_instalment_id",
+            "student_id",
+            "instalment_id",
+            unique=True,
+            postgresql_where=text("status <> 'cancelled'"),
+        ),
     )
 
     student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("student.id"), index=True)

@@ -164,6 +164,27 @@ async def _new_invoice(
     return inv
 
 
+def away(e: Enrolment) -> list[tuple[date, date]]:
+    """The stretches a pupil who left and came back was away: (last day, day back). A place
+    taken up in a later year knows only the day back, so it is away for all before then."""
+    spans = []
+    for h in e.section_history or []:
+        if isinstance(h, dict) and h.get("back"):
+            last = date.fromisoformat(str(h["left"])) if h.get("left") else date.min
+            spans.append((last, date.fromisoformat(str(h["back"]))))
+    return spans
+
+
+async def _heads_billed(db: AsyncSession, student_id: uuid.UUID) -> set[uuid.UUID]:
+    """Fee heads already on a live invoice of the pupil, in any year."""
+    rows = await db.execute(
+        select(InvoiceLine.head_id)
+        .join(Invoice, Invoice.id == InvoiceLine.invoice_id)
+        .where(Invoice.student_id == student_id, Invoice.status != "cancelled")
+    )
+    return {h for h in rows.scalars() if h is not None}
+
+
 async def generate(
     db: AsyncSession,
     year: AcademicYear,
@@ -171,7 +192,11 @@ async def generate(
     dry_run: bool,
     settings: FeesSettings,
     actor_id: uuid.UUID | None,
+    student_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
+    """Invoices for every pupil of the year (or one pupil, student_id) for instalments due up
+    to `up_to`. A pupil who left and came back isn't billed for instalments due while they
+    were away; one voided because they left is billed again if it falls due after that."""
     school = await db.get(School, year.school_id)
     assert school is not None
     structures = list(
@@ -218,35 +243,57 @@ async def generate(
                         Enrolment.year_id == year.id,
                         Enrolment.status == "active",
                         SchoolClass.grade_level.in_(st.grade_levels),
+                        *([Enrolment.student_id == student_id] if student_id else []),
                     )
                 )
             ).all()
         )
         new_ones = await newly_admitted(db, year, kids)
-        have = set(
-            (
-                await db.execute(
-                    select(Invoice.student_id, Invoice.instalment_id).where(
-                        Invoice.structure_id == st.id
-                    )
-                )
-            ).all()
-        )
+        have: set[tuple[uuid.UUID, uuid.UUID | None]] = set()
+        voided: dict[tuple[uuid.UUID, uuid.UUID | None], set[str | None]] = {}
+        for sid, iid, status, why in (
+            await db.execute(
+                select(
+                    Invoice.student_id, Invoice.instalment_id, Invoice.status, Invoice.void_reason
+                ).where(Invoice.structure_id == st.id)
+            )
+        ).all():
+            if status == "cancelled":
+                voided.setdefault((sid, iid), set()).add(why)
+            else:
+                have.add((sid, iid))
         for e, admitted_on in kids:
             cons = await concessions.for_student(
                 db, e.student_id, year.id, year.school_id, year.org_id, settings.rte_waiver_heads
             )
             # A pupil who joins mid-year isn't billed for instalments due before they were
-            # admitted; one-time heads go on the first instalment they are billed.
-            billable = [i for i, inst in enumerate(insts) if inst.due_on >= admitted_on]
+            # admitted, and one who comes back isn't billed for the time they were away;
+            # one-time heads go on the first instalment they are billed, and a pupil who
+            # comes back pays one only if it was never billed to them.
+            gone = away(e)
+            billable = [
+                i
+                for i, inst in enumerate(insts)
+                if inst.due_on >= admitted_on
+                and not any(last < inst.due_on < back for last, back in gone)
+            ]
             first = billable[0] if billable else None
+            once_billed = await _heads_billed(db, e.student_id) if gone else set()
             for idx in billable:
                 inst = insts[idx]
                 if inst.due_on > up_to:
                     continue
-                if (e.student_id, inst.id) in have or any(
-                    sid != st.id and start <= inst.due_on < end
-                    for sid, start, end in covered.get(e.student_id, ())
+                reasons = voided.get((e.student_id, inst.id))
+                # A void stands, except one made because the pupil left, for an
+                # instalment due after they came back.
+                void_stands = reasons is not None and not (gone and reasons == {LEFT_SCHOOL})
+                if (
+                    (e.student_id, inst.id) in have
+                    or void_stands
+                    or any(
+                        sid != st.id and start <= inst.due_on < end
+                        for sid, start, end in covered.get(e.student_id, ())
+                    )
                 ):
                     # already billed, here or, for a pupil who changed class, under the
                     # structure of the class they were in for that period
@@ -255,7 +302,8 @@ async def generate(
                 parts = []
                 for ln, h in lines:
                     if h.one_time:
-                        gross = ln.amount if idx == first and e.student_id in new_ones else 0
+                        new = e.student_id in new_ones and h.id not in once_billed
+                        gross = ln.amount if idx == first and new else 0
                     else:
                         gross = per_line[ln.id][idx]
                     if gross:

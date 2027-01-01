@@ -267,14 +267,23 @@ async def find_matches(body: MatchIn, actor: CurrentActor, db: TenantDB) -> dict
 
 @router.post("/students/{student_id}/readmit", dependencies=[require(S_W)])
 async def readmit_student(
-    student_id: uuid.UUID, body: ReadmitIn, actor: CurrentActor, db: TenantDB
+    student_id: uuid.UUID, body: ReadmitIn, request: Request, actor: CurrentActor, db: TenantDB
 ) -> dict[str, Any]:
-    """Admit a pupil who left again, on their own record, with a new place."""
+    """Admit a pupil who left again, on their own record, with a new place. carried_over
+    says what was set up again for them, such as their fees."""
     not_during_support(actor)
     student = await visibility.get_visible(db, actor, S_W, student_id)
     await visibility.require_school(actor, S_W, student.school_id)
-    await matching.readmit(db, student, body.enrolment, body.reason, "staff", actor.account_id)
-    return await _detail(db, actor, student)
+    done = await matching.readmit(
+        db,
+        student,
+        body.enrolment,
+        body.reason,
+        "staff",
+        actor.account_id,
+        request.app.state.registry,
+    )
+    return {**await _detail(db, actor, student), "carried_over": done.carried_over}
 
 
 @router.get("/students/{student_id}", dependencies=[require(S_R)])

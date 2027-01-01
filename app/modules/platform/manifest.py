@@ -1,4 +1,5 @@
 from app.core.modules.manifest import ModuleManifest, PermissionDef
+from app.modules.platform.settings import PlatformSettings
 
 manifest = ModuleManifest(
     key="platform",
@@ -6,6 +7,7 @@ manifest = ModuleManifest(
     version="0.1.0",
     kind="core",
     depends_on=("system",),
+    settings_schema=PlatformSettings,
     router="app.modules.platform.router:router",
     event_handlers="app.modules.platform.events",
     permissions=(

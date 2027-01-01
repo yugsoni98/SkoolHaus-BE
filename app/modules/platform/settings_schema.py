@@ -14,6 +14,14 @@ from app.core.modules.registry import ModuleRegistry
 
 # (label, help, unit). Unit is shown beside the box, such as "paise" or "hours".
 LABELS: dict[str, dict[str, tuple[str, str, str | None]]] = {
+    "platform": {
+        "job_file_days": (
+            "Keep downloads made in the background",
+            "Exports and other files made in the background can be downloaded for this many "
+            "days, then they are cleared away. Make the file again after that.",
+            "days",
+        ),
+    },
     "academic": {
         "section_normal_limit": (
             "Normal section size",
