@@ -103,6 +103,8 @@ async def seed() -> None:
 async def set_password(identifier: str, password: str) -> int:
     """Local testing only: give a staff account a password and make it active, so it can
     sign in without the invite code. Refused when APP_ENV is production."""
+    from datetime import UTC, datetime
+
     from app.core.db.tenant import apply_tenant
     from app.modules.identity.invites import _identities
     from app.modules.identity.invites import set_password as store
@@ -130,6 +132,9 @@ async def set_password(identifier: str, password: str) -> int:
                 continue
             await store(s, account, password)
             account.status = "active"
+            # As if the invite was just accepted: the authenticator can be set up in the next
+            # 30 minutes without a code to the phone (which the fake sender only prints).
+            account.invite_accepted_at = datetime.now(UTC)
             for i in await _identities(s, account.id):
                 i.verified = True
             changed += 1

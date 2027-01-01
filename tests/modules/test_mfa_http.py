@@ -242,3 +242,21 @@ async def test_sign_in_just_after_accepting_the_invite_needs_no_setup_code(
     later = {"Authorization": f"Bearer {(await _signin(client, phone))['access_token']}"}
     r = await client.post("/api/v1/me/mfa/totp", headers=later)
     assert r.json()["error"]["code"] == "auth.mfa_setup_code_required"
+
+
+async def test_local_set_password_counts_as_accepting_the_invite(client: AsyncClient) -> None:
+    from app.cli import set_password
+    from app.core.db.session import unit_of_work
+    from app.core.db.tenant import apply_tenant
+    from app.modules.identity.accounts import NewAccount, create_account
+    from tests.factories import make_org
+    from tests.identity_helpers import random_phone
+
+    phone = random_phone()
+    async with unit_of_work() as db:
+        org = await make_org(db)
+        await apply_tenant(db, org)
+        await create_account(db, org, NewAccount("New", "staff", phone=phone, mfa_required=True))
+    assert await set_password(phone, PASSWORD) == 0
+    auth = {"Authorization": f"Bearer {(await _signin(client, phone))['access_token']}"}
+    assert (await client.post("/api/v1/me/mfa/totp", headers=auth)).status_code == 200
