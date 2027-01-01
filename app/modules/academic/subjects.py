@@ -460,41 +460,56 @@ async def save_plan(
             code="academic.plan_rules",
             details={"problems": problems},
         )
-    await db.execute(delete(ClassSubject).where(ClassSubject.class_id == cls.id))
-    await db.execute(delete(SubjectGroup).where(SubjectGroup.class_id == cls.id))
+    # Rows are changed in place, so pupils' elective choices for subjects still in the plan
+    # survive an edit. Only subjects taken out of the plan lose their choices.
+    old_groups = {
+        g.key: g
+        for g in (
+            await db.execute(select(SubjectGroup).where(SubjectGroup.class_id == cls.id))
+        ).scalars()
+    }
+    old_lines = {
+        ln.subject_id: ln
+        for ln in (
+            await db.execute(select(ClassSubject).where(ClassSubject.class_id == cls.id))
+        ).scalars()
+    }
     group_ids = {}
     for g in groups:
-        row = SubjectGroup(
-            id=uuid7(),
-            org_id=cls.org_id,
-            school_id=cls.school_id,
-            class_id=cls.id,
-            key=g.key,
-            name=g.name,
-            min_choose=g.min_choose,
-            max_choose=g.max_choose,
-            weight_hint=g.weight_hint,
-        )
-        db.add(row)
-        group_ids[g.key] = row.id
+        grow = old_groups.get(g.key)
+        if grow is None:
+            grow = SubjectGroup(
+                id=uuid7(), org_id=cls.org_id, school_id=cls.school_id, class_id=cls.id, key=g.key
+            )
+            db.add(grow)
+        grow.name, grow.min_choose, grow.max_choose = g.name, g.min_choose, g.max_choose
+        grow.weight_hint = g.weight_hint
+        group_ids[g.key] = grow.id
     await db.flush()
     for ln in lines:
-        db.add(
-            ClassSubject(
+        row = old_lines.pop(ln.subject_id, None)
+        if row is None:
+            row = ClassSubject(
                 id=uuid7(),
                 org_id=cls.org_id,
                 school_id=cls.school_id,
                 class_id=cls.id,
                 subject_id=ln.subject_id,
-                requirement=ln.requirement,
-                group_id=group_ids.get(ln.group_key) if ln.group_key else None,
-                language_slot=ln.language_slot,
-                periods_per_week=ln.periods_per_week,
-                assessed=ln.assessed,
-                section_ids=[str(s) for s in ln.section_ids],
-                stream_ids=[str(s) for s in ln.stream_ids],
             )
-        )
+            db.add(row)
+        row.requirement = ln.requirement
+        row.group_id = group_ids.get(ln.group_key) if ln.group_key else None
+        row.language_slot = ln.language_slot
+        row.periods_per_week = ln.periods_per_week
+        row.assessed = ln.assessed
+        row.section_ids = [str(s) for s in ln.section_ids]
+        row.stream_ids = [str(s) for s in ln.stream_ids]
+    await db.flush()
+    if old_lines:
+        await db.execute(delete(ClassSubject).where(ClassSubject.id.in_(list(old_lines))))
+    gone = [g.id for k, g in old_groups.items() if k not in group_ids]
+    if gone:
+        await db.execute(delete(SubjectGroup).where(SubjectGroup.id.in_(gone)))
     await db.flush()
     await bump(year.id)
     await emit(db, "academic.plan.changed", {"class_id": str(cls.id)})
