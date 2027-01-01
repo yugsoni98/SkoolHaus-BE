@@ -245,7 +245,7 @@ async def queue(
                 "address": encrypt_field(address, PURPOSE),
                 "language": tpl.language,
                 "body": templates.render(tpl.body, values, ch),
-                "variables": values,
+                "variables": templates.sms_values(values) if ch == "sms" else values,
                 "status": "held" if hold else "queued",
                 "hold_until": hold,
                 "dedupe": tag,

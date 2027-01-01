@@ -21,3 +21,6 @@ class CommsSettings(BaseModel):
     payment_receipts: bool = True
     fee_due_days_before: int = Field(3, ge=0, le=30)
     fee_overdue_days_after: int = Field(7, ge=1, le=90)
+    # How many days back a run looks for reminders a missed run didn't send. Each invoice is
+    # still reminded once.
+    fee_reminder_catch_up_days: int = Field(7, ge=0, le=30)

@@ -112,12 +112,29 @@ def dlt_text(body: str) -> str:
     return VAR.sub("{#var#}", body)
 
 
+def sms_value(value: Any) -> str:
+    """One value as DLT takes it: on one line, and at most SMS_MAX_VALUE characters, cut with
+    a plain "..." (the single-character ellipsis isn't in the GSM alphabet, so it turns the
+    message into a Unicode one that no longer matches the registered template)."""
+    v = " ".join(str(value).split())
+    v = v.replace("\u2026", "...")
+    if len(v) > SMS_MAX_VALUE:
+        v = v[: SMS_MAX_VALUE - 3].rstrip() + "..."
+    return v
+
+
+def sms_values(values: dict[str, Any]) -> dict[str, str]:
+    """Every value cut to DLT's limits, for the text and for a provider that sends the
+    values on their own."""
+    return {k: sms_value(v) for k, v in values.items()}
+
+
 def render(body: str, values: dict[str, Any], channel: str) -> str:
+    if channel == "sms":
+        values = sms_values(values)
+
     def one(m: re.Match[str]) -> str:
-        v = str(values.get(m.group(1), ""))
-        if channel == "sms" and len(v) > SMS_MAX_VALUE:
-            v = v[: SMS_MAX_VALUE - 1] + "…"
-        return v
+        return str(values.get(m.group(1), ""))
 
     return VAR.sub(one, body)
 

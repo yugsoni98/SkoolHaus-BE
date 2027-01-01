@@ -123,7 +123,9 @@ async def payment_receipt(db: AsyncSession, payload: dict[str, Any]) -> None:
 
 
 async def fee_reminders(db: AsyncSession, school_id: uuid.UUID, today: date, registry: Any) -> int:
-    """Invoices due in a few days, and those overdue by a week, once each."""
+    """Invoices due in a few days, and those overdue by a week, once each. Each reminder
+    looks back over the days a run may have missed (fee_reminder_catch_up_days), so a night
+    the job didn't run doesn't skip anyone; what was sent already is not sent again."""
     from app.modules.fees.models import Invoice
 
     sent = 0
@@ -139,15 +141,22 @@ async def fee_reminders(db: AsyncSession, school_id: uuid.UUID, today: date, reg
         return 0
     soon = today + timedelta(days=cfg.fee_due_days_before)
     late = today - timedelta(days=cfg.fee_overdue_days_after)
-    for key, when in (("fee_due", soon), ("fee_overdue", late)):
+    back = timedelta(days=cfg.fee_reminder_catch_up_days)
+    # due soon: from the latest day a missed run would have reminded, but never one already
+    # past its due date; overdue: the set number of days late, or up to `back` days more
+    windows = (("fee_due", max(soon - back, today), soon), ("fee_overdue", late - back, late))
+    for key, first, last in windows:
         invs = (
             (
                 await db.execute(
-                    select(Invoice).where(
+                    select(Invoice)
+                    .where(
                         Invoice.school_id == school_id,
                         Invoice.status.in_(("open", "part_paid")),
-                        Invoice.due_on == when,
+                        Invoice.due_on >= first,
+                        Invoice.due_on <= last,
                     )
+                    .order_by(Invoice.due_on, Invoice.id)
                 )
             )
             .scalars()
