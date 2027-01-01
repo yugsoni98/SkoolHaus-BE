@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.core.config import Settings, get_settings
 from app.core.db.engine import check_database, check_migrations_at_head
@@ -52,7 +53,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="SkoolHaus API",
         version="0.1.0",
         lifespan=lifespan,
-        docs_url=None if settings.app_env == "production" else "/docs",
+        # The API's own description is for developers: not served on a live system.
+        docs_url=None if settings.is_deployed else "/docs",
+        openapi_url=None if settings.is_deployed else "/openapi.json",
         redoc_url=None,
     )
     app.add_middleware(ETagMiddleware)
@@ -75,6 +78,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         expose_headers=["X-Request-Id", "ETag", "Content-Disposition"],
     )
     app.add_middleware(RequestContextMiddleware, hsts=settings.is_deployed)
+    # Outermost: the client's own address, taken from X-Forwarded-For only when the request
+    # came through a trusted proxy, so rate limits, audit rows and IP checks see the person.
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.forwarded_allow_ips)
     install_error_handlers(app)
     health.register_check("database", check_database)
     health.register_check("migrations", check_migrations_at_head)

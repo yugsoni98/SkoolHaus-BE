@@ -29,4 +29,8 @@ USER appuser
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=4).status == 200 else 1)"
-CMD ["sh", "-c", "exec gunicorn app.main:app -k uvicorn.workers.UvicornWorker -b 0.0.0.0:8000 -w ${WEB_CONCURRENCY} --access-logfile -"]
+# FORWARDED_ALLOW_IPS: the proxies whose X-Forwarded-For is believed (the app checks the
+# same list). The timeout matches nginx's 120 s, so a slow request gets an answer from the
+# API rather than a 502; longer work runs as a background job.
+ENV FORWARDED_ALLOW_IPS=127.0.0.1,::1 GUNICORN_TIMEOUT=120
+CMD ["sh", "-c", "exec gunicorn app.main:app -k uvicorn.workers.UvicornWorker -b 0.0.0.0:8000 -w ${WEB_CONCURRENCY} --timeout ${GUNICORN_TIMEOUT} --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS}\" --access-logfile -"]

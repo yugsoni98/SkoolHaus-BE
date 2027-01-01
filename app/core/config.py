@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     celery_broker_url: str = "redis://localhost:6379/1"
     secret_key: str = Field(default="local-dev-only-secret-key-change-me-0000000000000000")
+    # The proxies (nginx, a load balancer) whose X-Forwarded-For is believed, as IPs or
+    # networks separated by commas. Gunicorn reads the same FORWARDED_ALLOW_IPS variable.
+    # Anyone else's X-Forwarded-For is ignored.
+    forwarded_allow_ips: str = "127.0.0.1,::1"
     cors_origins: list[str] = ["http://localhost:5173"]
     cors_allow_credentials: bool = True
     log_level: str = "INFO"
@@ -148,6 +152,8 @@ class Settings(BaseSettings):
         if self.cors_allow_credentials and "*" in self.cors_origins:
             raise ValueError("CORS_ORIGINS may not contain '*' while credentials are allowed")
         if self.is_deployed:
+            if "*" in self.forwarded_allow_ips:
+                raise ValueError("FORWARDED_ALLOW_IPS must list the proxy networks, not '*'")
             if len(self.secret_key) < 32 or any(
                 m in self.secret_key.lower() for m in _PLACEHOLDER_MARKERS
             ):
