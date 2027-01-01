@@ -58,7 +58,9 @@ class FeeInstalment(IdMixin, TimestampMixin, SchoolScoped, Base):
     position: Mapped[int] = mapped_column(Integer)
     label: Mapped[str] = mapped_column(String(60))
     due_on: Mapped[date]
-    percent: Mapped[int] = mapped_column(Integer)
+    percent: Mapped[int] = mapped_column(Integer)  # as shown; the split goes by weight
+    # The instalment's share against the others' weights: 40/30/30, or 1 each for equal months.
+    weight: Mapped[int] = mapped_column(Integer)
 
 
 class LateFeeRule(IdMixin, TimestampMixin, SchoolScoped, Base):
@@ -150,6 +152,8 @@ class Invoice(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
         ForeignKey("academic_year.id"), default=None
     )
     note: Mapped[str | None] = mapped_column(String(300), default=None)  # why it was raised
+    late_fee_waived: Mapped[int] = mapped_column(Paise, default=0)
+    late_fee_stopped: Mapped[bool] = mapped_column(default=False)  # no more late fee builds up
     void_reason: Mapped[str | None] = mapped_column(String(300), default=None)
     voided_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
     voided_at: Mapped[datetime | None] = mapped_column(default=None)
@@ -170,6 +174,10 @@ class InvoiceLine(IdMixin, SchoolScoped, Base):
     gross: Mapped[int] = mapped_column(Paise)
     concession: Mapped[int] = mapped_column(Paise, default=0)
     concession_codes: Mapped[list[Any]] = mapped_column(server_default=text("'[]'::jsonb"))
+    # paise taken off by each concession code
+    concession_detail: Mapped[dict[str, Any]] = mapped_column(
+        server_default=text("'{}'::jsonb"), default=dict
+    )
 
 
 class Payment(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
@@ -188,6 +196,9 @@ class Payment(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     unallocated: Mapped[int] = mapped_column(Paise, default=0)
     refunded: Mapped[int] = mapped_column(Paise, default=0)
     gateway_order_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    whole_family: Mapped[bool] = mapped_column(default=False)  # a cheque for every child
+    cleared_on: Mapped[date | None] = mapped_column(default=None)
+    bounced_on: Mapped[date | None] = mapped_column(default=None)
     provider_payment_id: Mapped[str | None] = mapped_column(String(60), default=None, unique=True)
     # A receipt entered by mistake is cancelled, not refunded; with two people, one asks
     # and another approves.
@@ -257,6 +268,24 @@ class FeeRefund(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     method: Mapped[str] = mapped_column(String(12))
     status: Mapped[str] = mapped_column(String(12))  # pending, done, failed
     provider_refund_id: Mapped[str | None] = mapped_column(String(60), unique=True, default=None)
+    # Set for the refund of a refundable head, like a caution deposit: no dues reopen.
+    head_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("fee_head.id"), default=None)
+    # What the refund took: {"credit": paise, "allocations": [{invoice_id, student_id, amount}]}
+    detail: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"), default=dict)
+
+
+class LateFeeWaiver(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
+    """Late fee taken off an invoice by hand: who, how much and why."""
+
+    __tablename__ = "late_fee_waiver"
+
+    invoice_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("invoice.id", ondelete="CASCADE"), index=True
+    )
+    student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("student.id"), index=True)
+    amount: Mapped[int] = mapped_column(Paise)
+    stop_further: Mapped[bool] = mapped_column(default=False)
+    reason: Mapped[str] = mapped_column(String(300))
 
 
 class ReconIssue(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):

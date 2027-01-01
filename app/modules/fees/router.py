@@ -228,14 +228,15 @@ async def add_concession(body: ConcessionIn, actor: CurrentActor, db: TenantDB) 
 
 @router.post("/student-concessions", status_code=201, dependencies=[require(C_Q)])
 async def ask_concession(
-    body: StudentConcessionIn, actor: CurrentActor, db: TenantDB
+    body: StudentConcessionIn, request: Request, actor: CurrentActor, db: TenantDB
 ) -> dict[str, Any]:
     not_during_support(actor)
     student = await db.get(Student, body.student_id)
     if student is None:
         raise NotFound(code="record.not_found")
     _school(actor, C_Q, student.school_id)
-    return concessions.out(await concessions.request(db, body, actor.account_id))
+    s = await fees_settings(request, db, actor, student.school_id)
+    return concessions.out(await concessions.request(db, body, actor.account_id, s))
 
 
 @router.get("/student-concessions", dependencies=[require(I_R)])
@@ -261,7 +262,7 @@ async def decide_concession(
     s = await fees_settings(request, db, actor, row.school_id)
     return concessions.out(
         await concessions.decide(
-            db, row, body.approve, body.note, actor.account_id, s.concession_needs_two_people
+            db, row, body.approve, body.note, actor.account_id, s.concession_needs_two_people, s
         )
     )
 
@@ -1048,12 +1049,15 @@ async def report_defaulters(
 
 
 @router.get("/reports/rte-claim", dependencies=[require(R_R)])
-async def report_rte(year_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> Response:
+async def report_rte(
+    year_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
+) -> Response:
     year = await db.get(AcademicYear, year_id)
     if year is None:
         raise NotFound(code="record.not_found")
     _school(actor, R_R, year.school_id)
-    body, summary = await reports.rte_claim(db, year)
+    s = await fees_settings(request, db, actor, year.school_id)
+    body, summary = await reports.rte_claim(db, year, s.rte_claim_cap_per_child)
     await audit_download(
         db,
         "fees.rte_claim",

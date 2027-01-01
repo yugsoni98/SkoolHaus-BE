@@ -210,8 +210,23 @@ async def defaulters(
     return to_csv(header, rows), {"students": len(per), "overdue": total}
 
 
-async def rte_claim(db: AsyncSession, year: AcademicYear) -> tuple[str, dict[str, Any]]:
-    """What the school waived for RTE seats this year, for the state's reimbursement claim."""
+def rte_part(ln: InvoiceLine) -> int:
+    """What the RTE waiver itself took off a line. Other concessions on the same line are
+    the school's own and aren't claimed. A line from before amounts were kept per code
+    counts only when RTE was its one concession."""
+    detail = ln.concession_detail or {}
+    if detail:
+        return int(detail.get("RTE", 0))
+    codes = ln.concession_codes or []
+    return ln.concession if codes == ["RTE"] else 0
+
+
+async def rte_claim(
+    db: AsyncSession, year: AcademicYear, cap_per_child: int = 0
+) -> tuple[str, dict[str, Any]]:
+    """What the school waived for RTE seats this year, for the state's reimbursement claim:
+    only the RTE waiver's own part of each line, and, where the state sets a per-child amount
+    (cap_per_child, paise), no more than that for one pupil."""
     lines = (
         await db.execute(
             select(InvoiceLine, Invoice, FeeHead)
@@ -222,10 +237,16 @@ async def rte_claim(db: AsyncSession, year: AcademicYear) -> tuple[str, dict[str
     ).all()
     per: dict[uuid.UUID, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for ln, inv, head in lines:
-        if "RTE" in (ln.concession_codes or []):
-            per[inv.student_id][head.kind] += ln.concession
+        part = rte_part(ln)
+        if part:
+            per[inv.student_id][head.kind] += part
     names = await who(db, set(per))
     kinds = sorted({k for v in per.values() for k in v})
+
+    def claim(v: dict[str, int]) -> int:
+        waived = sum(v.values())
+        return min(waived, cap_per_child) if cap_per_child else waived
+
     rows = []
     for sid, v in sorted(per.items(), key=lambda kv: names.get(kv[0], {}).get("name") or ""):
         n = names.get(sid, {})
@@ -236,11 +257,27 @@ async def rte_claim(db: AsyncSession, year: AcademicYear) -> tuple[str, dict[str
                 n.get("class"),
                 *[_r(v.get(k, 0)) for k in kinds],
                 _r(sum(v.values())),
+                _r(claim(v)),
             ]
         )
     total = sum(sum(v.values()) for v in per.values())
+    claimed = sum(claim(v) for v in per.values())
     rows.append(
-        ["Total", "", "", *[_r(sum(v.get(k, 0) for v in per.values())) for k in kinds], _r(total)]
+        [
+            "Total",
+            "",
+            "",
+            *[_r(sum(v.get(k, 0) for v in per.values())) for k in kinds],
+            _r(total),
+            _r(claimed),
+        ]
     )
-    header = ["Student", "Admission no.", "Class", *[k.title() for k in kinds], "Waived (Rs)"]
-    return to_csv(header, rows), {"students": len(per), "waived": total}
+    header = [
+        "Student",
+        "Admission no.",
+        "Class",
+        *[k.title() for k in kinds],
+        "Waived (Rs)",
+        "Claim (Rs)",
+    ]
+    return to_csv(header, rows), {"students": len(per), "waived": total, "claim": claimed}

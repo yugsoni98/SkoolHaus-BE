@@ -3,6 +3,7 @@ one invoice per student and instalment."""
 
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from fractions import Fraction
 from typing import Any
 
 from sqlalchemy import select
@@ -30,11 +31,14 @@ from app.modules.people.models import Enrolment, Student
 from app.modules.platform.models import School
 
 
-def split(amount: int, shares: list[int], one_time: bool) -> list[int]:
-    """Split by percent to the paise; the remainder goes on the first instalment."""
+def split(amount: int, weights: list[int], one_time: bool) -> list[int]:
+    """Split by the instalments' weights to the paise, so the parts always add up to the
+    amount: 25/25/25/25, 40/30/30, or twelve equal months at 1 each. The few paise left over
+    go on the first instalment."""
     if one_time:
-        return [amount] + [0] * (len(shares) - 1)
-    parts = [amount * s // 100 for s in shares]
+        return [amount] + [0] * (len(weights) - 1)
+    total = sum(weights) or 1
+    parts = [amount * w // total for w in weights]
     parts[0] += amount - sum(parts)
     return parts
 
@@ -75,6 +79,13 @@ async def newly_admitted(db: AsyncSession, year: AcademicYear, kids: list[Any]) 
         and e.previous_status != "same_school"
         and admitted_on >= since
     }
+
+
+def _detail(taken: list[tuple[str, int]]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for code, amt in taken:
+        out[code] = out.get(code, 0) + amt
+    return out
 
 
 async def _new_invoice(
@@ -134,6 +145,7 @@ async def _new_invoice(
                 gross=g,
                 concession=o,
                 concession_codes=[c for c, _ in taken],
+                concession_detail=_detail(taken),
             )
         )
         legs.append(Leg(ledger.income(h.code), credit=g))
@@ -173,6 +185,7 @@ async def generate(
     )
     made, skipped, total = 0, 0, 0
     invoiced: set[uuid.UUID] = set()
+    covered = await _billed_periods(db, year)
     for st in structures:
         insts = list(
             (
@@ -192,8 +205,9 @@ async def generate(
                 )
             ).all()
         )
-        shares = [i.percent for i in insts]
-        per_line = {ln.id: split(ln.amount, shares, False) for ln, h in lines}
+        weights = [i.weight for i in insts]
+        total_weight = sum(weights) or 1
+        per_line = {ln.id: split(ln.amount, weights, False) for ln, h in lines}
         kids = list(
             (
                 await db.execute(
@@ -230,7 +244,12 @@ async def generate(
                 inst = insts[idx]
                 if inst.due_on > up_to:
                     continue
-                if (e.student_id, inst.id) in have:
+                if (e.student_id, inst.id) in have or any(
+                    sid != st.id and start <= inst.due_on < end
+                    for sid, start, end in covered.get(e.student_id, ())
+                ):
+                    # already billed, here or, for a pupil who changed class, under the
+                    # structure of the class they were in for that period
                     skipped += 1
                     continue
                 parts = []
@@ -244,7 +263,11 @@ async def generate(
                 if not parts:  # e.g. an admission-fee instalment for a continuing pupil
                     continue
                 results = concessions.apply_lines(
-                    [(g, h.kind) for h, g in parts], cons, inst.percent
+                    [(g, h.kind) for h, g in parts],
+                    cons,
+                    Fraction(inst.weight, total_weight),
+                    settings.concession_mode,
+                    settings.concession_order,
                 )
                 rows = [
                     (h, g, g - net, taken)
@@ -283,6 +306,44 @@ async def generate(
             changes={"invoices": made, "up_to": str(up_to)},
         )
     return {"dry_run": dry_run, "invoices": made, "already_issued": skipped, "amount": total}
+
+
+async def _billed_periods(
+    db: AsyncSession, year: AcademicYear
+) -> dict[uuid.UUID, list[tuple[uuid.UUID, date, date]]]:
+    """For each pupil, the stretches of the year their structure invoices already cover: an
+    instalment runs from its due date to the next instalment's. A pupil who moves to a class
+    under another structure isn't billed again for a stretch they have paid for."""
+    rows = (
+        await db.execute(
+            select(Invoice.student_id, Invoice.structure_id, Invoice.instalment_id).where(
+                Invoice.year_id == year.id,
+                Invoice.structure_id.is_not(None),
+                Invoice.instalment_id.is_not(None),
+                Invoice.status != "cancelled",
+            )
+        )
+    ).all()
+    if not rows:
+        return {}
+    insts = list(
+        (
+            await db.execute(
+                select(FeeInstalment)
+                .where(FeeInstalment.structure_id.in_({r[1] for r in rows}))
+                .order_by(FeeInstalment.structure_id, FeeInstalment.due_on)
+            )
+        ).scalars()
+    )
+    span: dict[uuid.UUID, tuple[date, date]] = {}
+    for a, b in zip(insts, [*insts[1:], None], strict=True):
+        end = b.due_on if b is not None and b.structure_id == a.structure_id else date.max
+        span[a.id] = (a.due_on, end)
+    out: dict[uuid.UUID, list[tuple[uuid.UUID, date, date]]] = {}
+    for student_id, structure_id, instalment_id in rows:
+        if structure_id is not None and instalment_id in span:
+            out.setdefault(student_id, []).append((structure_id, *span[instalment_id]))
+    return out
 
 
 def late_amount(rule: LateFeeRule, due_on: date, today: date) -> int:
