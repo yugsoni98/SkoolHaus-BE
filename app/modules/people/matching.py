@@ -7,6 +7,8 @@ record and history stay, with a new place) or create a new record anyway with a 
 which the audit log keeps."""
 
 import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
@@ -159,6 +161,45 @@ async def record_override(
     )
 
 
+@dataclass(frozen=True)
+class Return:
+    """A pupil who left coming back: what the readmission hooks are told."""
+
+    student: Student
+    enrolment: Enrolment  # their place now
+    back_on: date
+    left_on: date | None
+    same_year: bool  # the place they left, in this same year, was reopened
+    left_year_id: uuid.UUID | None  # the year of the place they left
+    actor_id: uuid.UUID | None
+    registry: Any = None
+
+
+ReadmitHook = Callable[[AsyncSession, Return], Awaitable[dict[str, Any] | None]]
+READMIT_HOOKS: dict[str, ReadmitHook] = {}
+"""Run when a pupil who left comes back, by the module that carries something over (fees
+sets their concessions and invoices up again). Each answers what it carried over."""
+
+
+@dataclass
+class Readmitted:
+    enrolment: Enrolment
+    carried_over: dict[str, Any] = field(default_factory=dict)
+
+
+async def _left_year(db: AsyncSession, student_id: uuid.UUID, now: Enrolment) -> uuid.UUID | None:
+    row = (
+        await db.execute(
+            select(Enrolment.year_id)
+            .join(AcademicYear, AcademicYear.id == Enrolment.year_id)
+            .where(Enrolment.student_id == student_id, Enrolment.id != now.id)
+            .order_by(AcademicYear.start_date.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return row
+
+
 async def readmit(
     db: AsyncSession,
     student: Student,
@@ -166,11 +207,13 @@ async def readmit(
     reason: str | None,
     source: str,
     actor_id: uuid.UUID | None,
-) -> Enrolment:
+    registry: Any = None,
+) -> Readmitted:
     """Admit a pupil again on their own record. One who left (or passed out) becomes a pupil
     again with a new place; their old places, results and certificates stay as they were. A
     pupil who comes back in the same year gets that year's place reopened, since a pupil has
-    one place a year. A current pupil without a place this year is simply placed."""
+    one place a year. A current pupil without a place this year is simply placed. What the
+    modules carry over for a pupil coming back (their fees) is answered with the place."""
     locked = (
         await db.execute(
             select(Student)
@@ -234,9 +277,37 @@ async def readmit(
         await emit(db, "people.enrolment.changed", {"student_id": str(locked.id)})
     else:
         row = await enrol(db, locked, body, actor_id, new_to_school=returning)
+        if returning:
+            # Marks the day they came back, as a reopened place does, so fees bill them
+            # from then and not for the time they were away.
+            row.section_history = [
+                *row.section_history,
+                {
+                    "left": str(locked.left_on) if locked.left_on else None,
+                    "back": str(row.joined_on),
+                    "by": str(actor_id) if actor_id else None,
+                },
+            ]
+    left_on = locked.left_on
     locked.status, locked.left_on, locked.leaving_reason = "enrolled", None, None
     locked.updated_by = actor_id
     await db.flush()
+    carried: dict[str, Any] = {}
+    if returning:
+        back = Return(
+            student=locked,
+            enrolment=row,
+            back_on=on if same_year is not None else row.joined_on,
+            left_on=left_on,
+            same_year=same_year is not None,
+            left_year_id=year.id if same_year is not None else await _left_year(db, locked.id, row),
+            actor_id=actor_id,
+            registry=registry,
+        )
+        for key, hook in READMIT_HOOKS.items():
+            done = await hook(db, back)
+            if done is not None:
+                carried[key] = done
     await audit(
         db,
         "people.student.readmitted" if returning else "people.student.linked",
@@ -249,8 +320,9 @@ async def readmit(
             "same_year_place_reopened": same_year is not None,
             "source": source,
             "reason": reason,
+            **({"carried_over": carried} if carried else {}),
         },
     )
     if returning:
         await emit(db, "people.student.readmitted", {"student_id": str(locked.id)})
-    return row
+    return Readmitted(row, carried)

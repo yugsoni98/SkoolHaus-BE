@@ -95,6 +95,10 @@ def register() -> None:
         leaving.DUES_CHECKS.append(open_dues)
     if void_after_leaving not in leaving.LEAVE_HOOKS:
         leaving.LEAVE_HOOKS.append(void_after_leaving)
+    from app.modules.fees.readmission import carry_over
+    from app.modules.people import matching
+
+    matching.READMIT_HOOKS["fees"] = carry_over
 
 
 __all__ = ["carry_forward", "open_dues", "register", "uuid"]
