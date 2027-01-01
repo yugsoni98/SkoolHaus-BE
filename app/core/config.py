@@ -101,7 +101,17 @@ class Settings(BaseSettings):
     totp_encryption_key: str = ""
     # People (B3)
     identity_encryption_key: str = ""  # Aadhaar and other government numbers
-    files_dir: str = ".files"  # local object storage in development
+    # Where uploaded and generated files go: local (FILES_DIR) or s3 (any S3-compatible
+    # bucket; needed for more than one API server). See core/files/storage.py.
+    files_backend: Literal["local", "s3"] = "local"
+    files_dir: str = ".files"
+    files_s3_bucket: str = ""
+    files_s3_endpoint_url: str = ""  # empty for AWS; R2, MinIO or Spaces give theirs
+    files_s3_region: str = ""
+    files_s3_access_key_id: str = ""  # empty to use the server's own role
+    files_s3_secret_access_key: str = ""
+    files_s3_prefix: str = ""
+    files_s3_sse: Literal["", "AES256", "aws:kms"] = ""
     files_max_bytes: int = 5 * 1024 * 1024
     file_link_seconds: int = 300
 
@@ -166,6 +176,8 @@ class Settings(BaseSettings):
             if not self.log_json:
                 self.log_json = True
         self._check_otp()
+        if self.files_backend == "s3" and not self.files_s3_bucket:
+            raise ValueError("FILES_S3_BUCKET must be set when FILES_BACKEND=s3")
         if self.app_env == "production" and not self.platform_ops_ip_allowlist:
             raise ValueError("PLATFORM_OPS_IP_ALLOWLIST must list the support office networks")
         return self

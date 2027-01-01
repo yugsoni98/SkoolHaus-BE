@@ -1,15 +1,26 @@
-"""Private file storage. Development keeps files in a local folder; a deployment swaps in an
-S3-compatible bucket behind the same three calls."""
+"""Private file storage behind three calls (save, save_generated, read).
 
+FILES_BACKEND picks where the bytes go:
+- local: a folder (FILES_DIR), for development and a single server. Reads and writes run
+  in a worker thread, so a large file never holds up other requests.
+- s3: any S3-compatible bucket (AWS S3, Cloudflare R2, MinIO, DigitalOcean Spaces),
+  set by FILES_S3_BUCKET, _ENDPOINT_URL, _REGION, _ACCESS_KEY_ID, _SECRET_ACCESS_KEY,
+  _PREFIX and _SSE. Needed to run more than one API server. Turn on versioning on the
+  bucket so a deleted or overwritten file can be got back.
+"""
+
+import asyncio
 import hashlib
 import hmac
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.db.ids import uuid7
 from app.core.files.models import FileObject
 from app.core.http.errors import NotFound, ValidationFailed
@@ -34,6 +45,111 @@ def _root() -> Path:
     return Path(get_settings().files_dir)
 
 
+class Backend(Protocol):
+    async def put(self, key: str, data: bytes, content_type: str) -> None: ...
+
+    async def get(self, key: str) -> bytes: ...
+
+
+def _write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _read(path: Path) -> bytes:
+    if not path.is_file():
+        raise NotFound(code="file.not_found")
+    return path.read_bytes()
+
+
+class LocalBackend:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    async def put(self, key: str, data: bytes, content_type: str) -> None:
+        await asyncio.to_thread(_write, self.root / key, data)
+
+    async def get(self, key: str) -> bytes:
+        return await asyncio.to_thread(_read, self.root / key)
+
+
+def _boto3_client(s: Settings) -> Any:
+    import boto3
+    from botocore.config import Config
+
+    return boto3.client(
+        "s3",
+        endpoint_url=s.files_s3_endpoint_url or None,
+        region_name=s.files_s3_region or None,
+        aws_access_key_id=s.files_s3_access_key_id or None,
+        aws_secret_access_key=s.files_s3_secret_access_key or None,
+        config=Config(retries={"max_attempts": 3, "mode": "standard"}, connect_timeout=5),
+    )
+
+
+# Tests put a stub client here; moto is not used.
+CLIENT_FACTORY: Callable[[Settings], Any] = _boto3_client
+
+
+class S3Backend:
+    def __init__(self, s: Settings) -> None:
+        self.bucket = s.files_s3_bucket
+        self.prefix = s.files_s3_prefix.strip("/")
+        self.sse = s.files_s3_sse
+        self.client = CLIENT_FACTORY(s)
+
+    def _key(self, key: str) -> str:
+        return f"{self.prefix}/{key}" if self.prefix else key
+
+    async def put(self, key: str, data: bytes, content_type: str) -> None:
+        extra: dict[str, Any] = {"ServerSideEncryption": self.sse} if self.sse else {}
+        await asyncio.to_thread(
+            self.client.put_object,
+            Bucket=self.bucket,
+            Key=self._key(key),
+            Body=data,
+            ContentType=content_type,
+            **extra,
+        )
+
+    async def get(self, key: str) -> bytes:
+        from botocore.exceptions import ClientError
+
+        def fetch() -> bytes:
+            obj = self.client.get_object(Bucket=self.bucket, Key=self._key(key))
+            return bytes(obj["Body"].read())
+
+        try:
+            return await asyncio.to_thread(fetch)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
+                raise NotFound(code="file.not_found") from exc
+            raise
+
+
+_s3: tuple[tuple[Any, ...], S3Backend] | None = None
+
+
+def backend() -> Backend:
+    global _s3
+    s = get_settings()
+    if s.files_backend == "s3":
+        # One client while the settings stay the same: boto3 clients are thread-safe.
+        key = (
+            s.files_s3_bucket,
+            s.files_s3_endpoint_url,
+            s.files_s3_region,
+            s.files_s3_access_key_id,
+            s.files_s3_prefix,
+            s.files_s3_sse,
+            CLIENT_FACTORY,
+        )
+        if _s3 is None or _s3[0] != key:
+            _s3 = (key, S3Backend(s))
+        return _s3[1]
+    return LocalBackend(_root())
+
+
 async def save(
     db: AsyncSession,
     org_id: uuid.UUID,
@@ -54,9 +170,7 @@ async def save(
         raise ValidationFailed("Upload a PDF, JPEG, PNG or WebP file", code="file.type")
     file_id = uuid7()
     key = f"{org_id}/{file_id}"
-    path = _root() / key
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+    await backend().put(key, data, kind)
     row = FileObject(
         id=file_id,
         org_id=org_id,
@@ -85,9 +199,7 @@ async def save_generated(
     """A file SkoolHaus made itself, such as an export. Never used for uploads."""
     file_id = uuid7()
     key = f"{org_id}/{file_id}"
-    path = _root() / key
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+    await backend().put(key, data, content_type)
     row = FileObject(
         id=file_id,
         org_id=org_id,
@@ -104,11 +216,8 @@ async def save_generated(
     return row
 
 
-def read(row: FileObject) -> bytes:
-    path = _root() / row.storage_key
-    if not path.is_file():
-        raise NotFound(code="file.not_found")
-    return path.read_bytes()
+async def read(row: FileObject) -> bytes:
+    return await backend().get(row.storage_key)
 
 
 def _sig(payload: str) -> str:
