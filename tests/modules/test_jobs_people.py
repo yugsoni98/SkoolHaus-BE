@@ -90,7 +90,7 @@ async def test_student_import_checks_and_saves_in_the_background(client: AsyncCl
         "job.done",
     ]
     # The pupils' audit rows name the person who started the import, not the worker.
-    assert set(await actor_of(setup.org_id, "people.student.created")) <= {setup.owner_id}
+    assert await actor_of(setup.org_id, "people.import.saved") == [setup.owner_id]
 
 
 async def test_a_bad_import_sheet_fails_the_job_and_still_goes(client: AsyncClient) -> None:
