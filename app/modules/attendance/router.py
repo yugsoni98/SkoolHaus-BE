@@ -92,6 +92,24 @@ async def get_sheet(
     )
 
 
+class VoidIn(BaseModel):
+    date: date
+    period: int = Field(0, ge=0, le=16)
+    reason: str = Field(min_length=3, max_length=300)
+
+
+@router.post("/sections/{section_id}/sheet/void", dependencies=[require(LATE)])
+async def void_sheet(
+    section_id: uuid.UUID, body: VoidIn, request: Request, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Voids a register taken by mistake: it stays on record but counts nowhere."""
+    not_during_support(actor)
+    section, year = await _section(db, actor, section_id, LATE)
+    await sheet.void(db, section, body.date, body.period, body.reason, actor.account_id)
+    s = await att_settings(request, db, actor, section.school_id)
+    return await sheet.read(db, section, year, body.date, body.period, s, True)
+
+
 @router.put("/sections/{section_id}/sheet", dependencies=[require(MARK)])
 async def put_sheet(
     section_id: uuid.UUID, body: SheetIn, request: Request, actor: CurrentActor, db: TenantDB
@@ -297,35 +315,34 @@ async def daily(
             raise NotFound(code="record.not_found")
         sections = sections.where(Section.id.in_(scope.sections))
     section_ids = list((await db.execute(sections)).scalars())
-    rows = (
+    live = (
+        AttendanceSession.year_id == year.id,
+        AttendanceSession.period == 0,
+        AttendanceSession.section_id.in_(section_ids),
+        AttendanceSession.on_date >= start,
+        AttendanceSession.on_date <= end,
+        AttendanceSession.voided_at.is_(None),
+    )
+    found = (
         await db.execute(
-            select(AttendanceSession.on_date, AttendanceMark.mark, func.count())
-            .join(AttendanceMark, AttendanceMark.session_id == AttendanceSession.id)
-            .where(
-                AttendanceSession.year_id == year.id,
-                AttendanceSession.period == 0,
-                AttendanceSession.section_id.in_(section_ids),
-                AttendanceSession.on_date >= start,
-                AttendanceSession.on_date <= end,
+            select(
+                AttendanceSession.on_date,
+                AttendanceSession.section_id,
+                AttendanceMark.mark,
+                func.count(),
             )
-            .group_by(AttendanceSession.on_date, AttendanceMark.mark)
+            .join(AttendanceMark, AttendanceMark.session_id == AttendanceSession.id)
+            .where(*live)
+            .group_by(AttendanceSession.on_date, AttendanceSession.section_id, AttendanceMark.mark)
         )
     ).all()
-    taken = dict(
-        (
-            await db.execute(
-                select(AttendanceSession.on_date, func.count())
-                .where(
-                    AttendanceSession.year_id == year.id,
-                    AttendanceSession.period == 0,
-                    AttendanceSession.section_id.in_(section_ids),
-                    AttendanceSession.on_date >= start,
-                    AttendanceSession.on_date <= end,
-                )
-                .group_by(AttendanceSession.on_date)
-            )
-        ).all()
-    )
+    # a day the calendar now says is closed leaves the figures, like a voided register
+    closed = await summary.off_days(db, year, {(sec, on) for on, sec, _, _ in found})
+    rows = [(on, mark, n) for on, sec, mark, n in found if on not in closed.get(sec, set())]
+    taken: dict[date, int] = {}
+    for on, sec in {(on, sec) for on, sec, _, _ in found}:
+        if on not in closed.get(sec, set()):
+            taken[on] = taken.get(on, 0) + 1
     names = {
         "P": "present",
         "L": "late",

@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db.ids import uuid7
 from app.core.events.outbox import emit
-from app.core.http.errors import Conflict, Forbidden, ValidationFailed
+from app.core.http.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.modules.academic import calendar
 from app.modules.academic.models import AcademicYear, Section
 from app.modules.attendance.models import (
@@ -47,23 +47,42 @@ class MarkIn:
     note: str | None = None
 
 
+def section_on(e: Enrolment, on: date) -> uuid.UUID:
+    """The section a pupil was in on a day. A move writes its date into the enrolment's
+    section history, so past registers keep the pupil where they were then."""
+    moves = [h for h in (e.section_history or []) if "to" in h and "on" in h]
+    if not moves:
+        return e.section_id
+    here = str(moves[0]["from"])
+    for h in moves:
+        if date.fromisoformat(str(h["on"])) <= on:
+            here = str(h["to"])
+    return uuid.UUID(here)
+
+
 async def roster(
     db: AsyncSession, section: Section, on: date
 ) -> list[tuple[Student, Person, Enrolment]]:
+    """The section's pupils on a day: those enrolled then, in this section then."""
+    sid = str(section.id)
     rows = (
         await db.execute(
             select(Student, Person, Enrolment)
             .join(Enrolment, Enrolment.student_id == Student.id)
             .join(Person, Person.id == Student.person_id)
             .where(
-                Enrolment.section_id == section.id,
+                or_(
+                    Enrolment.section_id == section.id,
+                    Enrolment.section_history.contains([{"from": sid}]),
+                    Enrolment.section_history.contains([{"to": sid}]),
+                ),
                 Enrolment.joined_on <= on,
                 or_(Enrolment.left_on.is_(None), Enrolment.left_on >= on),
             )
             .order_by(Enrolment.roll_number.nulls_last(), Person.first_name, Person.last_name)
         )
     ).all()
-    return [(s, p, e) for s, p, e in rows]
+    return [(s, p, e) for s, p, e in rows if section_on(e, on) == section.id]
 
 
 async def leave_on(db: AsyncSession, ids: list[uuid.UUID], on: date) -> set[uuid.UUID]:
@@ -143,7 +162,10 @@ async def read(
         "working_day": working,
         "taken": session is not None,
         "version": session.version if session else 0,
+        "voided": session is not None and session.voided_at is not None,
+        "void_reason": session.void_reason if session else None,
         "editable": working
+        and (session is None or session.voided_at is None)
         and on <= datetime.now(IST).date()
         and (can_edit_late or not window_closed(on, settings, now)),
         "students": [
@@ -246,6 +268,8 @@ async def save(
         session = await _session(db, section.id, on, period, lock=True)
         assert session is not None
     else:
+        if session.voided_at is not None:
+            raise Conflict("This register was voided and can't change", code="attendance.voided")
         if version != session.version:
             raise Conflict(
                 "This register changed since you opened it; read it again",
@@ -262,6 +286,10 @@ async def save(
     for sid in ids:
         got = given.get(sid)
         mark = got.mark if got else ("LV" if sid in on_leave else "P")
+        if mark == "A" and sid in on_leave:
+            # approved leave stands: absent on a day of approved leave is leave, so a save
+            # never undoes an approval or sends the absence message again
+            mark = "LV"
         rows.append(
             {
                 "id": uuid7(),
@@ -301,11 +329,7 @@ async def save(
                 },
             )
         )
-    await db.execute(
-        delete(AttendanceMark).where(
-            AttendanceMark.session_id == session.id, AttendanceMark.student_id.not_in(ids)
-        )
-    )
+    # Marks of pupils no longer on this day's roster stay: they are the record of that day.
     await db.flush()
     absent = [r["student_id"] for r in rows if r["mark"] == "A"]
     await _absence_events(db, section, on, ids, absent, settings)
@@ -382,7 +406,11 @@ async def _absence_events(
     still_absent = (
         select(AttendanceMark.student_id)
         .join(AttendanceSession, AttendanceSession.id == AttendanceMark.session_id)
-        .where(AttendanceSession.on_date == on, AttendanceMark.mark == "A")
+        .where(
+            AttendanceSession.on_date == on,
+            AttendanceSession.voided_at.is_(None),
+            AttendanceMark.mark == "A",
+        )
     )
     gone = (
         (
@@ -405,3 +433,71 @@ async def _absence_events(
         await emit(
             db, "student.absence_withdrawn", {"student_id": str(sid), "date": on.isoformat()}
         )
+
+
+async def void(
+    db: AsyncSession,
+    section: Section,
+    on: date,
+    period: int,
+    reason: str,
+    actor_id: uuid.UUID | None,
+) -> AttendanceSession:
+    """Voids a register taken by mistake. It stays on record but leaves every summary and
+    report, and absence messages it caused are withdrawn where no other register that day
+    says the pupil was absent."""
+    session = await _session(db, section.id, on, period, lock=True)
+    if session is None:
+        raise NotFound(code="record.not_found")
+    if session.voided_at is not None:
+        raise Conflict("This register is already voided", code="attendance.voided")
+    session.voided_at, session.voided_by, session.void_reason = datetime.now(UTC), actor_id, reason
+    session.version += 1
+    session.updated_by = actor_id
+    await db.flush()
+    absent = list(
+        (
+            await db.execute(
+                select(AttendanceMark.student_id).where(
+                    AttendanceMark.session_id == session.id, AttendanceMark.mark == "A"
+                )
+            )
+        ).scalars()
+    )
+    if absent:
+        still_absent = (
+            select(AttendanceMark.student_id)
+            .join(AttendanceSession, AttendanceSession.id == AttendanceMark.session_id)
+            .where(
+                AttendanceSession.on_date == on,
+                AttendanceSession.voided_at.is_(None),
+                AttendanceMark.mark == "A",
+            )
+        )
+        gone = (
+            (
+                await db.execute(
+                    delete(AbsenceEvent)
+                    .where(
+                        AbsenceEvent.on_date == on,
+                        AbsenceEvent.student_id.in_(absent),
+                        AbsenceEvent.student_id.not_in(still_absent),
+                    )
+                    .returning(AbsenceEvent.student_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for sid in gone:
+            await emit(
+                db, "student.absence_withdrawn", {"student_id": str(sid), "date": on.isoformat()}
+            )
+    await audit(
+        db,
+        "attendance.register.voided",
+        target_type="section",
+        target_id=section.id,
+        changes={"date": on.isoformat(), "period": period, "reason": reason},
+    )
+    return session

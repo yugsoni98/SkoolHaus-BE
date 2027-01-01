@@ -64,6 +64,51 @@ class Tally:
         }
 
 
+async def off_days(
+    db: AsyncSession,
+    year: AcademicYear,
+    registers: set[tuple[uuid.UUID, date]],
+) -> dict[uuid.UUID, set[date]]:
+    """Of the (section, day) pairs that have registers, the days the calendar as it stands
+    now says each section is closed. A holiday declared after a register was taken still
+    takes that day out of the summaries. Same rules as calendar.days, for the register
+    days only, so a whole year's summary stays cheap."""
+    from app.modules.academic import calendar
+    from app.modules.academic.models import Section
+    from app.modules.platform.models import School
+
+    out: dict[uuid.UUID, set[date]] = {}
+    if not registers:
+        return out
+    school = await db.get(School, year.school_id)
+    if school is None:
+        return out
+    on_days = {d for _, d in registers}
+    entries = await calendar.entries_between(db, year.id, min(on_days), max(on_days))
+    classes = dict(
+        (
+            await db.execute(
+                select(Section.id, Section.class_id).where(
+                    Section.id.in_({sec for sec, _ in registers})
+                )
+            )
+        ).all()
+    )
+    for sec, d in registers:
+        target = calendar.Target(class_id=classes.get(sec), section_id=sec)
+        working = year.start_date <= d <= year.end_date and calendar.week_rule(school, d)[0]
+        todays = [
+            e for e in entries if e.start_date <= d <= e.end_date and calendar.applies(e, target)
+        ]
+        if any(e.kind in calendar.OFF_KINDS for e in todays):
+            working = False
+        if any(e.kind == "working_day" for e in todays):
+            working = True
+        if not working:
+            out.setdefault(sec, set()).add(d)
+    return out
+
+
 async def tallies(
     db: AsyncSession,
     year: AcademicYear,
@@ -72,14 +117,27 @@ async def tallies(
     student_ids: list[uuid.UUID] | None = None,
 ) -> dict[uuid.UUID, Tally]:
     stmt = (
-        select(AttendanceMark.student_id, AttendanceSession.on_date, AttendanceMark.mark)
+        select(
+            AttendanceMark.student_id,
+            AttendanceSession.on_date,
+            AttendanceMark.mark,
+            AttendanceSession.section_id,
+        )
         .join(AttendanceSession, AttendanceSession.id == AttendanceMark.session_id)
-        .where(AttendanceSession.year_id == year.id, AttendanceSession.on_date <= as_of)
+        .where(
+            AttendanceSession.year_id == year.id,
+            AttendanceSession.on_date <= as_of,
+            AttendanceSession.voided_at.is_(None),
+        )
     )
     if student_ids is not None:
         stmt = stmt.where(AttendanceMark.student_id.in_(student_ids))
+    found = (await db.execute(stmt)).all()
+    closed = await off_days(db, year, {(r[3], r[1]) for r in found})
     days: dict[uuid.UUID, dict[date, list[str]]] = defaultdict(lambda: defaultdict(list))
-    for sid, on, mark in (await db.execute(stmt)).all():
+    for sid, on, mark, sec in found:
+        if on in closed.get(sec, set()):
+            continue
         days[sid][on].append(mark)
     out: dict[uuid.UUID, Tally] = {}
     for sid, per_day in days.items():
@@ -181,6 +239,7 @@ async def month_grid(
         people.setdefault(s.id, (s, p, e))
     marks: dict[uuid.UUID, dict[date, list[str]]] = defaultdict(lambda: defaultdict(list))
     days: set[date] = set()
+
     for sid, on, mark in (
         await db.execute(
             select(AttendanceMark.student_id, AttendanceSession.on_date, AttendanceMark.mark)
@@ -189,11 +248,19 @@ async def month_grid(
                 AttendanceSession.section_id == section.id,
                 AttendanceSession.on_date >= first,
                 AttendanceSession.on_date <= last,
+                AttendanceSession.voided_at.is_(None),
             )
         )
     ).all():
         marks[sid][on].append(mark)
         days.add(on)
+    year = await db.get(AcademicYear, section.year_id)
+    if year is not None and days:
+        closed = (await off_days(db, year, {(section.id, d) for d in days})).get(section.id, set())
+        days -= closed
+        for per_day in marks.values():
+            for d in closed:
+                per_day.pop(d, None)
     cols = sorted(days)
     header = [
         "Roll no.",

@@ -64,9 +64,10 @@ async def test_parent_home_with_attendance_and_fees(client: AsyncClient) -> None
     await switch_on(setup.org_id, setup.jaipur, "fees")
     await switch_on(setup.org_id, setup.jaipur, "comms")
     parent = await _family(client, owner, setup, kids[:1])
+    # a register first: reading the calendar for a section with registers is a fixed cost
+    await mark(client, th, sec, last_weekday(), {kids[1]["id"]: "A"})
     n1, _one = await _queries(client, parent)
     parent3 = await _family(client, owner, setup, kids)
-    await mark(client, th, sec, last_weekday(), {kids[1]["id"]: "A"})
     n3, three = await _queries(client, parent3)
     assert n3 == n1  # the same queries for one child or three
     fam = three["family"]

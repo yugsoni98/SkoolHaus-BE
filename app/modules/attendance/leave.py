@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db.ids import uuid7
@@ -19,7 +19,7 @@ from app.modules.attendance.models import (
     LeaveRequest,
 )
 from app.modules.audit.writer import audit
-from app.modules.people.models import PersonDocument, Student
+from app.modules.people.models import Enrolment, PersonDocument, Student
 
 KINDS = ("medical", "family", "bereavement", "sports", "other")
 MAX_DAYS = 60
@@ -138,14 +138,47 @@ async def decide(
                 "student.absence_withdrawn",
                 {"student_id": str(row.student_id), "date": d.isoformat()},
             )
+    bumped = await _bump_registers(db, row) if row.student_id is not None else 0
     await audit(
         db,
         f"attendance.leave.{row.status}",
         target_type="student",
         target_id=row.student_id,
-        changes={"from": str(row.from_date), "to": str(row.to_date), "marks_changed": changed},
+        changes={
+            "from": str(row.from_date),
+            "to": str(row.to_date),
+            "marks_changed": changed,
+            "registers": bumped,
+        },
     )
     return row
+
+
+async def _bump_registers(db: AsyncSession, row: LeaveRequest) -> int:
+    """A decision changes the registers of the pupil's sections on those days, so each
+    gets a new version: a teacher's save read before the decision is refused as stale,
+    and offline phones fetch the change."""
+    sections: set[uuid.UUID] = set()
+    for e in (
+        await db.execute(select(Enrolment).where(Enrolment.student_id == row.student_id))
+    ).scalars():
+        sections.add(e.section_id)
+        for h in e.section_history or []:
+            sections |= {uuid.UUID(str(h[k])) for k in ("from", "to") if h.get(k)}
+    marked = select(AttendanceMark.session_id).where(AttendanceMark.student_id == row.student_id)
+    res = await db.execute(
+        update(AttendanceSession)
+        .where(
+            AttendanceSession.on_date >= row.from_date,
+            AttendanceSession.on_date <= row.to_date,
+            or_(
+                AttendanceSession.section_id.in_(sections),
+                AttendanceSession.id.in_(marked),
+            ),
+        )
+        .values(version=AttendanceSession.version + 1, updated_at=func.now())
+    )
+    return res.rowcount or 0  # type: ignore[attr-defined]
 
 
 async def cancel(db: AsyncSession, row: LeaveRequest, actor_id: uuid.UUID | None) -> None:
