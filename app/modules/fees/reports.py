@@ -3,12 +3,13 @@ RTE reimbursement claim."""
 
 import uuid
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import SCHOOL_TZ, school_date
 from app.core.csvout import to_csv
 from app.core.pdf import rupees
 from app.modules.academic.models import AcademicYear
@@ -25,64 +26,172 @@ def _r(paise: int) -> str:
     return rupees(paise).replace(",", "")
 
 
-async def day_book(db: AsyncSession, school_id: uuid.UUID, on: date) -> tuple[str, dict[str, Any]]:
-    pays = (
-        (
+def _moments(start: date, end: date) -> tuple[datetime, datetime]:
+    """From the school's midnight starting `start` to the one after `end`."""
+    return (
+        datetime.combine(start, time(0), SCHOOL_TZ),
+        datetime.combine(end + timedelta(days=1), time(0), SCHOOL_TZ),
+    )
+
+
+async def _movements(
+    db: AsyncSession, school_id: uuid.UUID, start: date, end: date
+) -> dict[str, list[tuple[date, Any, Payment]]]:
+    """Everything that moved money in the days, each on the school's day it happened:
+    receipts on the day they were received (a cheque too, while it waits to clear), cheques
+    bounced and receipts cancelled on the day that happened, refunds on the day they were
+    made (not those that failed), and cheques cleared, which are shown but not added again.
+    A day's figures so never change when something happens later."""
+    lo, hi = _moments(start, end)
+    received = [
+        (p.received_on, p, p)
+        for p in (
             await db.execute(
                 select(Payment)
-                .where(Payment.school_id == school_id, Payment.received_on == on)
-                .order_by(Payment.receipt_number)
+                .where(
+                    Payment.school_id == school_id,
+                    Payment.received_on >= start,
+                    Payment.received_on <= end,
+                )
+                .order_by(Payment.received_on, Payment.receipt_number)
             )
-        )
-        .scalars()
-        .all()
-    )
-    found = (
-        await db.execute(
-            select(FeeRefund, Payment)
-            .join(Payment, Payment.id == FeeRefund.payment_id)
-            .where(FeeRefund.school_id == school_id)
-        )
-    ).all()
-    refunds = [(r, p) for r, p in found if r.created_at.date() == on]
-    names = await who(db, {p.student_id for p in pays} | {p.student_id for _, p in refunds})
+        ).scalars()
+    ]
+    bounced = [
+        (p.bounced_on, p, p)
+        for p in (
+            await db.execute(
+                select(Payment).where(
+                    Payment.school_id == school_id,
+                    Payment.bounced_on >= start,
+                    Payment.bounced_on <= end,
+                )
+            )
+        ).scalars()
+        if p.bounced_on is not None
+    ]
+    cancelled = [
+        (school_date(p.cancelled_at), p, p)
+        for p in (
+            await db.execute(
+                select(Payment).where(
+                    Payment.school_id == school_id,
+                    Payment.status == "cancelled",
+                    Payment.cancelled_at >= lo,
+                    Payment.cancelled_at < hi,
+                )
+            )
+        ).scalars()
+        if p.cancelled_at is not None
+    ]
+    refunds = [
+        (school_date(r.created_at), r, p)
+        for r, p in (
+            await db.execute(
+                select(FeeRefund, Payment)
+                .join(Payment, Payment.id == FeeRefund.payment_id)
+                .where(
+                    FeeRefund.school_id == school_id,
+                    FeeRefund.status != "failed",
+                    FeeRefund.created_at >= lo,
+                    FeeRefund.created_at < hi,
+                )
+            )
+        ).all()
+    ]
+    cleared = [
+        (p.cleared_on, p, p)
+        for p in (
+            await db.execute(
+                select(Payment).where(
+                    Payment.school_id == school_id,
+                    Payment.method == "cheque",
+                    Payment.cleared_on >= start,
+                    Payment.cleared_on <= end,
+                )
+            )
+        ).scalars()
+        if p.cleared_on is not None
+    ]
+    return {
+        "received": received,
+        "bounced": bounced,
+        "cancelled": cancelled,
+        "refunds": refunds,
+        "cleared": cleared,
+    }
+
+
+async def day_book(db: AsyncSession, school_id: uuid.UUID, on: date) -> tuple[str, dict[str, Any]]:
+    """Every receipt taken on the day, by the day the money or cheque was received, with
+    the day's bounced cheques, cancelled receipts and refunds taken off. Cheques that
+    cleared on the day are listed below, not added again: they were counted the day they
+    came in."""
+    m = await _movements(db, school_id, on, on)
+    students = {p.student_id for kind in m.values() for _, _, p in kind}
+    names = await who(db, students)
     rows: list[list[Any]] = []
     totals: dict[str, int] = defaultdict(int)
-    for p in pays:
-        n = names.get(p.student_id, {})
-        counted = p.status in ("cleared", "refunded")
-        rows.append(
-            [
-                p.receipt_number,
-                n.get("name"),
-                n.get("admission"),
-                n.get("class"),
-                p.method,
-                p.reference or "",
-                p.status,
-                _r(p.amount),
-            ]
-        )
-        if counted:
-            totals[p.method] += p.amount
-    for r, p in refunds:
+
+    def line(label: str, p: Payment, mode: str, ref: str, status: str, amount: int) -> None:
         n = names.get(p.student_id, {})
         rows.append(
             [
-                f"Refund on {p.receipt_number}",
+                label,
                 n.get("name"),
                 n.get("admission"),
                 n.get("class"),
-                r.method,
-                r.reason,
-                r.status,
-                _r(-r.amount),
+                mode,
+                ref,
+                status,
+                _r(amount),
             ]
         )
+
+    for _, p, _ in m["received"]:
+        line(p.receipt_number, p, p.method, p.reference or "", p.status, p.amount)
+        totals[p.method] += p.amount
+    for _, p, _ in m["bounced"]:
+        line(
+            f"Bounced cheque {p.receipt_number}",
+            p,
+            p.method,
+            p.reference or "",
+            "bounced",
+            -p.amount,
+        )
+        totals[p.method] -= p.amount
+    for _, p, _ in m["cancelled"]:
+        line(
+            f"Cancelled {p.receipt_number}",
+            p,
+            p.method,
+            p.cancel_reason or "",
+            "cancelled",
+            -p.amount,
+        )
+        totals[p.method] -= p.amount
+    for _, r, p in m["refunds"]:
+        line(f"Refund on {p.receipt_number}", p, r.method, r.reason, r.status, -r.amount)
         totals[r.method] -= r.amount
-    for m in METHODS:
-        if totals.get(m):
-            rows.append([f"Total {m}", "", "", "", m, "", "", _r(totals[m])])
+    cleared = 0
+    for _, p, _ in m["cleared"]:
+        line(
+            f"Cheque cleared {p.receipt_number}",
+            p,
+            p.method,
+            p.reference or "",
+            f"received {p.received_on.strftime('%d/%m/%Y')}, not added again",
+            p.amount,
+        )
+        cleared += p.amount
+    for mode in METHODS:
+        if totals.get(mode):
+            rows.append([f"Total {mode}", "", "", "", mode, "", "", _r(totals[mode])])
+    if cleared:
+        rows.append(
+            ["Cheques cleared today (not added)", "", "", "", "cheque", "", "", _r(cleared)]
+        )
     rows.append(["Total", "", "", "", "", "", "", _r(sum(totals.values()))])
     header = [
         "Receipt",
@@ -94,53 +203,69 @@ async def day_book(db: AsyncSession, school_id: uuid.UUID, on: date) -> tuple[st
         "Status",
         "Amount (Rs)",
     ]
-    return to_csv(header, rows), {"receipts": len(pays), "net": sum(totals.values())}
+    return to_csv(header, rows), {
+        "receipts": len(m["received"]),
+        "net": sum(totals.values()),
+        "cheques_cleared": cleared,
+    }
 
 
 async def collection(
     db: AsyncSession, school_id: uuid.UUID, start: date, end: date
 ) -> tuple[str, dict[str, Any]]:
+    """Money received each day by mode, less the day's bounced cheques, cancelled receipts
+    and refunds, the same way as the day book. Cheques cleared each day are shown apart and
+    are not in the net."""
+    m = await _movements(db, school_id, start, end)
     by_day: dict[date, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-    for p in (
-        await db.execute(
-            select(Payment).where(
-                Payment.school_id == school_id,
-                Payment.received_on >= start,
-                Payment.received_on <= end,
-                Payment.status.in_(("cleared", "refunded")),
-            )
-        )
-    ).scalars():
-        by_day[p.received_on][p.method] += p.amount
-    for r in (
-        await db.execute(select(FeeRefund).where(FeeRefund.school_id == school_id))
-    ).scalars():
-        d = r.created_at.date()
-        if start <= d <= end:
-            by_day[d]["refunds"] -= r.amount
+    for d, p, _ in m["received"]:
+        by_day[d][p.method] += p.amount
+    for d, p, _ in m["bounced"]:
+        by_day[d]["bounced"] -= p.amount
+    for d, p, _ in m["cancelled"]:
+        by_day[d]["cancelled"] -= p.amount
+    for d, r, _ in m["refunds"]:
+        by_day[d]["refunds"] -= r.amount
+    for d, p, _ in m["cleared"]:
+        by_day[d]["cleared"] += p.amount
+    extra = ("bounced", "cancelled", "refunds")
+
+    def net(v: dict[str, int]) -> int:
+        return sum(v.get(k, 0) for k in (*METHODS, *extra))
+
     rows = []
-    grand = 0
     for d in sorted(by_day):
         v = by_day[d]
-        net = sum(v.values())
-        grand += net
         rows.append(
             [
                 d.strftime("%d/%m/%Y"),
-                *[_r(v.get(m, 0)) for m in METHODS],
-                _r(v.get("refunds", 0)),
-                _r(net),
+                *[_r(v.get(k, 0)) for k in (*METHODS, *extra)],
+                _r(v.get("cleared", 0)),
+                _r(net(v)),
             ]
         )
+    grand = sum(net(v) for v in by_day.values())
     rows.append(
         [
             "Total",
-            *[_r(sum(by_day[d].get(m, 0) for d in by_day)) for m in METHODS],
-            _r(sum(by_day[d].get("refunds", 0) for d in by_day)),
+            *[_r(sum(v.get(k, 0) for v in by_day.values())) for k in (*METHODS, *extra)],
+            _r(sum(v.get("cleared", 0) for v in by_day.values())),
             _r(grand),
         ]
     )
-    header = ["Date", "Cash", "Cheque", "UPI", "Card", "Online", "Refunds", "Net"]
+    header = [
+        "Date",
+        "Cash",
+        "Cheque",
+        "UPI",
+        "Card",
+        "Online",
+        "Bounced",
+        "Cancelled",
+        "Refunds",
+        "Cheques cleared (not in net)",
+        "Net",
+    ]
     return to_csv(header, rows), {"days": len(by_day), "net": grand}
 
 

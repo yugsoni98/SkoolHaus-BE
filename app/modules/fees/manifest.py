@@ -33,6 +33,9 @@ manifest = ModuleManifest(
             "Cancel receipts entered by mistake, or approve another's cancelling",
             sensitive=True,
         ),
+        PermissionDef(
+            "fees.late_fee.waive", "Waive late fees on an invoice, with the reason", sensitive=True
+        ),
         PermissionDef("fees.concession.request", "Ask for a fee concession for a student"),
         PermissionDef(
             "fees.concession.approve", "Approve or reject fee concessions", sensitive=True

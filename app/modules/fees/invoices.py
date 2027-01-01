@@ -355,7 +355,57 @@ def late_amount(rule: LateFeeRule, due_on: date, today: date) -> int:
     return min(raw, rule.cap)
 
 
+async def waiting_on_cheques(db: AsyncSession, school_id: uuid.UUID) -> set[uuid.UUID]:
+    """Invoices a cheque still clearing will pay, oldest dues first, as it will when it
+    clears. Late fee doesn't build up on them meanwhile."""
+    from app.modules.fees.models import Payment
+    from app.modules.fees.payments import family
+
+    cheques = (
+        (
+            await db.execute(
+                select(Payment).where(
+                    Payment.school_id == school_id,
+                    Payment.method == "cheque",
+                    Payment.status == "pending",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    covered: set[uuid.UUID] = set()
+    for chq in cheques:
+        students = [chq.student_id]
+        if chq.whole_family:
+            student = await db.get(Student, chq.student_id)
+            if student is not None:
+                students = await family(db, student)
+        invs = (
+            await db.execute(
+                select(Invoice)
+                .where(
+                    Invoice.student_id.in_(students),
+                    Invoice.school_id == school_id,
+                    Invoice.status.in_(("open", "part_paid")),
+                )
+                .order_by(Invoice.due_on, Invoice.created_at)
+            )
+        ).scalars()
+        left = chq.amount
+        for inv in invs:
+            if left <= 0:
+                break
+            if inv.id in covered:  # another cheque already pays it
+                continue
+            covered.add(inv.id)
+            left -= inv.due
+    return covered
+
+
 async def apply_late_fees(db: AsyncSession, school_id: uuid.UUID, today: date) -> int:
+    """Late fee as of `today` on overdue invoices, less any waived by hand. None on an
+    invoice whose late fee was stopped, or that a cheque still clearing will pay."""
     rules = {
         r.structure_id: r
         for r in (
@@ -366,20 +416,28 @@ async def apply_late_fees(db: AsyncSession, school_id: uuid.UUID, today: date) -
         return 0
     changed = 0
     rows = (
-        await db.execute(
-            select(Invoice)
-            .where(
-                Invoice.school_id == school_id,
-                Invoice.status.in_(("open", "part_paid")),
-                Invoice.due_on < today,
-                Invoice.structure_id.in_(rules),
+        (
+            await db.execute(
+                select(Invoice)
+                .where(
+                    Invoice.school_id == school_id,
+                    Invoice.status.in_(("open", "part_paid")),
+                    Invoice.due_on < today,
+                    Invoice.structure_id.in_(rules),
+                    Invoice.late_fee_stopped.is_(False),
+                )
+                .with_for_update()
             )
-            .with_for_update()
         )
-    ).scalars()
+        .scalars()
+        .all()
+    )
+    clearing = await waiting_on_cheques(db, school_id) if rows else set()
     for inv in rows:
         assert inv.structure_id is not None
-        target = late_amount(rules[inv.structure_id], inv.due_on, today)
+        if inv.id in clearing:
+            continue
+        target = late_amount(rules[inv.structure_id], inv.due_on, today) - inv.late_fee_waived
         delta = target - inv.late_fee
         if delta <= 0:
             continue
@@ -403,6 +461,86 @@ async def apply_late_fees(db: AsyncSession, school_id: uuid.UUID, today: date) -
     return changed
 
 
+async def waive_late_fee(
+    db: AsyncSession,
+    inv: Invoice,
+    amount: int | None,
+    reason: str,
+    stop_further: bool,
+    actor_id: uuid.UUID | None,
+) -> Invoice:
+    """Take late fee off an invoice by hand: all of it charged so far unless an amount is
+    given, and, with stop_further, none builds up after. Who, how much and why are kept. A
+    waiver on an invoice already paid in full gives the difference back as credit."""
+    from app.modules.fees.models import LateFeeWaiver
+    from app.modules.fees.payments import apply_credit, release
+
+    if inv.status == "cancelled":
+        raise Conflict("This invoice is void", code="fees.invoice_void")
+    off = inv.late_fee if amount is None else amount
+    if off > inv.late_fee:
+        raise ValidationFailed(
+            "That is more than the late fee on this invoice",
+            code="fees.waiver_amount",
+            details={"late_fee": inv.late_fee},
+        )
+    if off == 0 and not stop_further:
+        raise ValidationFailed("There is no late fee to waive", code="fees.waiver_amount")
+    over = inv.paid - (inv.gross - inv.concession + inv.late_fee - off)
+    if over > 0:
+        await release(db, inv, over, actor_id)
+    inv.late_fee -= off
+    inv.late_fee_waived += off
+    inv.late_fee_stopped = inv.late_fee_stopped or stop_further
+    inv.status = status_of(inv)
+    inv.updated_by = actor_id
+    if off:
+        await ledger.post(
+            db,
+            inv.org_id,
+            inv.school_id,
+            school_today(),
+            f"Late fee waived on {inv.number}",
+            "late_fee",
+            inv.id,
+            [
+                Leg(ledger.LATE_FEE, debit=off),
+                Leg(ledger.RECEIVABLE, credit=off, student_id=inv.student_id),
+            ],
+            actor_id,
+        )
+    db.add(
+        LateFeeWaiver(
+            id=uuid7(),
+            org_id=inv.org_id,
+            school_id=inv.school_id,
+            invoice_id=inv.id,
+            student_id=inv.student_id,
+            amount=off,
+            stop_further=stop_further,
+            reason=reason,
+            created_by=actor_id,
+        )
+    )
+    await db.flush()
+    if over > 0:
+        await apply_credit(db, inv.student_id)
+    await audit(
+        db,
+        "fees.late_fee.waived",
+        target_type="student",
+        target_id=inv.student_id,
+        school_id=inv.school_id,
+        changes={
+            "invoice": inv.number,
+            "amount": off,
+            "stop_further": stop_further,
+            "reason": reason,
+        },
+    )
+    return inv
+
+
 def invoice_out(inv: Invoice, lines: list[InvoiceLine] | None = None) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": str(inv.id),
@@ -415,6 +553,8 @@ def invoice_out(inv: Invoice, lines: list[InvoiceLine] | None = None) -> dict[st
         "gross": inv.gross,
         "concession": inv.concession,
         "late_fee": inv.late_fee,
+        "late_fee_waived": inv.late_fee_waived,
+        "late_fee_stopped": inv.late_fee_stopped,
         "paid": inv.paid,
         "due": inv.due,
         "year_id": str(inv.year_id),
