@@ -194,9 +194,36 @@ async def put_slot(
             created_by=actor_id,
         )
         db.add(row)
+        was = None
+    else:
+        was = {
+            "teacher_id": str(row.teacher_id) if row.teacher_id else None,
+            "room_id": str(row.room_id) if row.room_id else None,
+            "locked": row.locked,
+        }
     row.group_id, row.teacher_id, row.room_id, row.locked = cs.group_id, teacher_id, room_id, locked
     row.updated_by = actor_id
     await db.flush()
+    await audit(
+        db,
+        "timetable.slot.set",
+        target_type="timetable",
+        target_id=tt.id,
+        school_id=tt.school_id,
+        changes={
+            "slot_id": str(row.id),
+            "section_id": str(section.id),
+            "day": day,
+            "period": period,
+            "subject_id": str(subject_id),
+            "from": was,
+            "to": {
+                "teacher_id": str(teacher_id) if teacher_id else None,
+                "room_id": str(room_id) if room_id else None,
+                "locked": locked,
+            },
+        },
+    )
     return row
 
 

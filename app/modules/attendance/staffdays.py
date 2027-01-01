@@ -182,6 +182,19 @@ async def ask_leave(
     )
     db.add(row)
     await db.flush()
+    await audit(
+        db,
+        "attendance.staff_leave.requested",
+        target_type="staff",
+        target_id=staff.id,
+        school_id=staff.main_school_id,
+        changes={
+            "leave_id": str(row.id),
+            "from": start.isoformat(),
+            "to": end.isoformat(),
+            "kind": kind,
+        },
+    )
     return row
 
 

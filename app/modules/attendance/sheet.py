@@ -276,8 +276,9 @@ async def save(
                 "updated_by": actor_id,
             }
         )
+    first = session.version == 1
     before: dict[uuid.UUID, str] = {}
-    if late:
+    if not first:
         before = dict(
             (
                 await db.execute(
@@ -309,20 +310,37 @@ async def save(
     await db.flush()
     absent = [r["student_id"] for r in rows if r["mark"] == "A"]
     await _absence_events(db, section, on, ids, absent, settings)
-    if late:
-        changed = {
+    counts = {k: sum(1 for r in rows if r["mark"] == k) for k in MARKS}
+    # Every save is recorded: the first with each pupil not marked present, later ones with
+    # each mark that changed as [before, after]. Changes after the edit window say so.
+    if first:
+        action = "attendance.taken"
+        marks_out: dict[str, Any] = {
+            str(r["student_id"]): r["mark"] for r in rows if r["mark"] != "P"
+        }
+    else:
+        action = "attendance.changed_late" if late else "attendance.changed"
+        marks_out = {
             str(r["student_id"]): [before.get(r["student_id"]), r["mark"]]
             for r in rows
             if before.get(r["student_id"]) != r["mark"]
         }
-        await audit(
-            db,
-            "attendance.changed_late",
-            target_type="section",
-            target_id=section.id,
-            changes={"date": on.isoformat(), "period": period, "marks": changed},
-        )
-    counts = {k: sum(1 for r in rows if r["mark"] == k) for k in MARKS}
+    await audit(
+        db,
+        action,
+        target_type="section",
+        target_id=section.id,
+        school_id=section.school_id,
+        changes={
+            "date": on.isoformat(),
+            "period": period,
+            "source": source,
+            "late": late,
+            "version": session.version,
+            "counts": counts,
+            "marks": marks_out,
+        },
+    )
     return {
         "session_id": str(session.id),
         "version": session.version,

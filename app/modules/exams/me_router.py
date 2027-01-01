@@ -12,6 +12,7 @@ from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound
 from app.core.modules.guard import module_on
 from app.modules.access.actor import CurrentActor, self_only
+from app.modules.audit.writer import audit_download
 from app.modules.exams import service
 from app.modules.exams.models import AssessmentPlan, ExamResult
 from app.modules.identity.models import UserAccount
@@ -75,6 +76,15 @@ async def my_report_card(
     ).scalar_one_or_none()
     if plan is None or r is None or not await module_on(db, plan.school_id, "exams"):
         raise NotFound(code="record.not_found")
+    await audit_download(
+        db,
+        "exams.report_card",
+        fmt="pdf",
+        target_type="student",
+        target_id=student_id,
+        school_id=plan.school_id,
+        plan_id=plan.id,
+    )
     return Response(
         await service.report_card(db, plan, r),
         media_type="application/pdf",

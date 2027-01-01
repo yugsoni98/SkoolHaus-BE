@@ -12,6 +12,7 @@ from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound
 from app.core.modules.guard import module_on
 from app.modules.access.actor import CurrentActor, not_during_support, self_only
+from app.modules.audit.writer import audit_download
 from app.modules.fees import autopay, invoices, ledger, online, payments
 from app.modules.fees.models import FeeMandate, GatewayOrder, Invoice, Payment
 from app.modules.fees.settings import FeesSettings
@@ -92,6 +93,16 @@ async def my_receipt(payment_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -
     mine = {s.id for s, _ in await _viewable(db, actor)}
     if pay is None or pay.student_id not in mine or pay.status == "bounced":
         raise NotFound(code="record.not_found")
+    await audit_download(
+        db,
+        "fees.receipt",
+        fmt="pdf",
+        target_type="payment",
+        target_id=pay.id,
+        school_id=pay.school_id,
+        receipt_number=pay.receipt_number,
+        student_id=pay.student_id,
+    )
     return Response(
         await payments.receipt_pdf(db, pay),
         media_type="application/pdf",

@@ -14,7 +14,7 @@ from app.modules.access import permissions
 from app.modules.access.models import Role, RoleAssignment
 from app.modules.access.permissions import Effective
 from app.modules.access.service import Grantor, assign
-from app.modules.audit.writer import audit
+from app.modules.audit.writer import SENSITIVE_FIELDS, audit, diff
 from app.modules.identity.accounts import NewAccount, create_account
 from app.modules.identity.invites import send_invite
 from app.modules.identity.models import LoginIdentity, Person, UserAccount
@@ -91,31 +91,44 @@ async def change(
 ) -> Guardian:
     person = await db.get(Person, row.person_id)
     assert person is not None
-    changed = []
+    fields = ("occupation", "education_level", "income_band", "address")
+    before = {
+        "first_name": person.first_name,
+        "last_name": person.last_name,
+        "phones": list(row.phones or []),
+        "email": row.email,
+        **{f: getattr(row, f) for f in fields},
+    }
     for f in ("first_name", "last_name"):
         v = getattr(body, f)
         if v is not None:
             setattr(person, f, v)
-            changed.append(f)
     if body.phones is not None:
         row.phones = _phones(body.phones)
-        changed.append("phones")
     if body.email is not None:
         row.email = normalise_email(body.email) if body.email else None
-        changed.append("email")
-    for f in ("occupation", "education_level", "income_band", "address"):
+    for f in fields:
         v = getattr(body, f)
         if v is not None:
             setattr(row, f, v)
-            changed.append(f)
     row.updated_by = actor_id
     await db.flush()
+    after = {
+        "first_name": person.first_name,
+        "last_name": person.last_name,
+        "phones": list(row.phones or []),
+        "email": row.email,
+        **{f: getattr(row, f) for f in fields},
+    }
+    # Names and occupation keep old and new values; phones, email, income and address keep
+    # only that they changed, with keyed fingerprints.
+    changes = diff(before, after)
     await audit(
         db,
         "people.guardian.updated",
         target_type="guardian",
         target_id=row.id,
-        changes={"fields": changed},
+        changes={"fields": sorted(changes), **changes},
     )
     return row
 
@@ -195,6 +208,16 @@ async def link(
 async def change_link(
     db: AsyncSession, row: StudentGuardian, body: LinkPatch, actor_id: uuid.UUID | None
 ) -> StudentGuardian:
+    link_fields = (
+        "relation",
+        "is_primary",
+        "can_collect",
+        "gets_messages",
+        "gets_fee_messages",
+        "lives_with",
+        "restriction",
+    )
+    before = {f: getattr(row, f) for f in link_fields}
     if body.is_primary:
         await _clear_primary(db, row.student_id)
         row.is_primary = True
@@ -221,8 +244,11 @@ async def change_link(
         target_id=row.student_id,
         changes={
             "guardian_id": str(row.guardian_id),
-            "fields": sorted(
-                k for k, v in body.model_dump(exclude_unset=True).items() if k != "restriction" or v
+            # A pickup restriction is private family matter: fingerprinted, never kept.
+            **diff(
+                before,
+                {f: getattr(row, f) for f in link_fields},
+                SENSITIVE_FIELDS | {"restriction"},
             ),
         },
     )

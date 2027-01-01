@@ -113,6 +113,14 @@ async def add_bells(body: BellIn, actor: CurrentActor, db: TenantDB) -> dict[str
     )
     db.add(b)
     await db.flush()
+    await audit(
+        db,
+        "timetable.bells.added",
+        target_type="bell_schedule",
+        target_id=b.id,
+        school_id=b.school_id,
+        changes={k: v for k, v in _bell_out(b).items() if k != "id"},
+    )
     return _bell_out(b)
 
 
@@ -139,6 +147,14 @@ async def add_room(body: RoomIn, actor: CurrentActor, db: TenantDB) -> dict[str,
     r = Room(id=uuid7(), org_id=actor.org_id, created_by=actor.account_id, **body.model_dump())
     db.add(r)
     await db.flush()
+    await audit(
+        db,
+        "timetable.room.added",
+        target_type="room",
+        target_id=r.id,
+        school_id=r.school_id,
+        changes=body.model_dump(mode="json"),
+    )
     return {"id": str(r.id), **body.model_dump(mode="json")}
 
 
@@ -179,11 +195,21 @@ async def edit_room(
     if r is None:
         raise NotFound(code="record.not_found")
     _school(actor, MANAGE, r.school_id)
-    for k, v in body.model_dump(exclude_unset=True).items():
+    data = body.model_dump(exclude_unset=True)
+    was = {k: getattr(r, k) for k in data}
+    for k, v in data.items():
         if v is not None or k == "capacity":
             setattr(r, k, v)
     r.updated_by = actor.account_id
     await db.flush()
+    await audit(
+        db,
+        "timetable.room.changed",
+        target_type="room",
+        target_id=r.id,
+        school_id=r.school_id,
+        changes={k: {"from": was[k], "to": getattr(r, k)} for k in data if was[k] != getattr(r, k)},
+    )
     return {
         "id": str(r.id),
         "code": r.code,
@@ -247,6 +273,14 @@ async def add_timetable(body: TimetableIn, actor: CurrentActor, db: TenantDB) ->
     )
     db.add(tt)
     await db.flush()
+    await audit(
+        db,
+        "timetable.created",
+        target_type="timetable",
+        target_id=tt.id,
+        school_id=tt.school_id,
+        changes={"name": tt.name, "year_id": str(year.id), "bell_schedule_id": str(bells.id)},
+    )
     return {
         "id": str(tt.id),
         "status": tt.status,
@@ -325,15 +359,31 @@ async def delete_slot(tt_id: uuid.UUID, body: SlotOut, actor: CurrentActor, db: 
 
     not_during_support(actor)
     tt = await _tt(db, actor, tt_id, MANAGE)
-    await db.execute(
-        delete(TimetableSlot).where(
+    gone = await db.execute(
+        delete(TimetableSlot)
+        .where(
             TimetableSlot.timetable_id == tt.id,
             TimetableSlot.section_id == body.section_id,
             TimetableSlot.day == body.day,
             TimetableSlot.period == body.period,
             TimetableSlot.subject_id == body.subject_id,
         )
+        .returning(TimetableSlot.id, TimetableSlot.teacher_id, TimetableSlot.room_id)
     )
+    for slot_id, teacher_id, room_id in gone.all():
+        await audit(
+            db,
+            "timetable.slot.removed",
+            target_type="timetable",
+            target_id=tt.id,
+            school_id=tt.school_id,
+            changes={
+                "slot_id": str(slot_id),
+                **body.model_dump(mode="json"),
+                "teacher_id": str(teacher_id) if teacher_id else None,
+                "room_id": str(room_id) if room_id else None,
+            },
+        )
 
 
 @router.post("/timetables/{tt_id}/generate", dependencies=[require(MANAGE)])
@@ -396,6 +446,22 @@ async def add_sub(body: SubIn, actor: CurrentActor, db: TenantDB) -> dict[str, A
     assert year is not None
     row = await service.substitute(
         db, year, body.date, slot, body.substitute_id, body.reason, actor.account_id
+    )
+    await audit(
+        db,
+        "timetable.substitution.added",
+        target_type="substitution",
+        target_id=row.id,
+        school_id=row.school_id,
+        changes={
+            "date": row.on_date.isoformat(),
+            "period": row.period,
+            "slot_id": str(slot.id),
+            "section_id": str(row.section_id),
+            "absent_teacher_id": str(row.absent_teacher_id) if row.absent_teacher_id else None,
+            "substitute_id": str(row.substitute_id),
+            "reason": row.reason,
+        },
     )
     return {
         "id": str(row.id),
