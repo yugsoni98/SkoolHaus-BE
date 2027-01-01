@@ -48,6 +48,7 @@ async def audience(db: AsyncSession, n: Notice) -> list[tuple[uuid.UUID, uuid.UU
         .where(
             StudentGuardian.student_id.in_(kids),
             StudentGuardian.gets_messages.is_(True),
+            StudentGuardian.restriction.is_(None),
             Guardian.account_id.is_not(None),
         )
         .distinct()

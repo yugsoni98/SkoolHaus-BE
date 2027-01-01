@@ -62,7 +62,11 @@ async def guardians_of(
         select(Guardian, Person, StudentGuardian)
         .join(StudentGuardian, StudentGuardian.guardian_id == Guardian.id)
         .join(Person, Person.id == Guardian.person_id)
-        .where(StudentGuardian.student_id == student.id, StudentGuardian.gets_messages.is_(True))
+        .where(
+            StudentGuardian.student_id == student.id,
+            StudentGuardian.gets_messages.is_(True),
+            StudentGuardian.restriction.is_(None),
+        )
     )
     if fees:
         stmt = stmt.where(StudentGuardian.gets_fee_messages.is_(True))
