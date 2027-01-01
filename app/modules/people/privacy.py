@@ -23,7 +23,7 @@ from app.core.files import storage
 from app.core.http.errors import Conflict, ValidationFailed
 from app.modules.audit.writer import audit
 from app.modules.identity.models import Person
-from app.modules.people import documents
+from app.modules.people import documents, gov_ids
 from app.modules.people.models import (
     ConsentRecord,
     DataRequest,
@@ -276,7 +276,7 @@ async def data_copy(db: AsyncSession, student: Student) -> dict[str, Any]:
 
     person = await db.get(Person, student.person_id)
     assert person is not None
-    profile = {k: _plain(v) for k, v in student_values(student, person).items()}
+    profile = {k: _plain(v) for k, v in student_values(student, person, ids=True).items()}
     links = (
         await db.execute(
             select(StudentGuardian, Guardian, Person)
@@ -488,11 +488,11 @@ async def apaar_table(
                 p.gender,
                 mum,
                 dad,
-                s.pen,
+                gov_ids.pen_of(s),  # the checklist is for the UDISE+ portal, so in full
                 s.aadhaar_last4,
                 "given" if given is True else "refused" if given is False else "not asked",
-                s.apaar_id,
-                "; ".join(missing) if not s.apaar_id else "",
+                gov_ids.apaar_of(s),
+                "; ".join(missing) if not s.apaar_enc else "",
             ]
         )
     return out
@@ -538,12 +538,12 @@ async def apaar_import(
         if st is None:
             problems.append({"row": n, "problem": f"No student with admission number {adm}"})
             continue
-        if st.apaar_id and st.apaar_id != apaar:
+        if st.apaar_index and not gov_ids.same_apaar(st, apaar):
             problems.append({"row": n, "problem": "This student already has another APAAR ID"})
             continue
         todo.append((st, apaar))
     if save and not problems:
         for st, apaar in todo:
-            if st.apaar_id != apaar:
+            if not gov_ids.same_apaar(st, apaar):
                 await set_identity(db, st, None, False, None, None, apaar)
     return {"rows": len(todo), "problems": problems, "saved": bool(save and not problems)}

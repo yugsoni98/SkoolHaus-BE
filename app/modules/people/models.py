@@ -22,8 +22,14 @@ class Student(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     admission_date: Mapped[date]
     # enrolled, left, passed_out
     status: Mapped[str] = mapped_column(String(12), default="enrolled")
-    pen: Mapped[str | None] = mapped_column(String(20), default=None)
-    apaar_id: Mapped[str | None] = mapped_column(String(12), default=None)
+    # PEN and APAAR ID are kept like Aadhaar: encrypted, the last four digits in the clear,
+    # and a keyed index to find a pupil by the number (see gov_ids.py).
+    pen_enc: Mapped[str | None] = mapped_column(Text, default=None)
+    pen_index: Mapped[str | None] = mapped_column(String(64), default=None, index=True)
+    pen_last4: Mapped[str | None] = mapped_column(String(4), default=None)
+    apaar_enc: Mapped[str | None] = mapped_column(Text, default=None)
+    apaar_index: Mapped[str | None] = mapped_column(String(64), default=None)
+    apaar_last4: Mapped[str | None] = mapped_column(String(4), default=None)
     aadhaar_enc: Mapped[str | None] = mapped_column(Text, default=None)
     aadhaar_last4: Mapped[str | None] = mapped_column(String(4), default=None)
     name_as_aadhaar: Mapped[str | None] = mapped_column(String(150), default=None)

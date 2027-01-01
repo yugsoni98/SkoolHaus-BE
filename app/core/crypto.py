@@ -6,6 +6,7 @@ the last four digits are kept in the clear for display.
 
 import base64
 import hashlib
+import hmac
 import re
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
@@ -56,6 +57,30 @@ def reencrypt_field(token: str, purpose: str = "identity") -> str:
         return _fernet(purpose).rotate(token.encode()).decode()
     except InvalidToken as exc:
         raise ValueError("cannot decrypt field") from exc
+
+
+def _index_keys(purpose: str) -> list[bytes]:
+    """Keys for a blind index, one per identity encryption key, newest first. Kept apart from
+    the encryption keys themselves by the prefix, so neither can stand in for the other."""
+    s = get_settings()
+    materials = key_list(s.identity_encryption_key)
+    if not materials:
+        if s.is_deployed:
+            raise RuntimeError("encryption keys are missing")
+        materials = [s.secret_key]
+    return [hashlib.sha256(f"blind-index:{purpose}:{m}".encode()).digest() for m in materials]
+
+
+def blind_index(value: str, purpose: str) -> str:
+    """A keyed fingerprint (HMAC-SHA256) of a government number, to find a record by the
+    number without storing it. Written with the newest key."""
+    return hmac.new(_index_keys(purpose)[0], value.encode(), hashlib.sha256).hexdigest()
+
+
+def blind_indexes(value: str, purpose: str) -> list[str]:
+    """The number's fingerprint under every key, for lookups: a record written before a key
+    rotation still carries the old key's fingerprint until it is saved again."""
+    return [hmac.new(k, value.encode(), hashlib.sha256).hexdigest() for k in _index_keys(purpose)]
 
 
 # Verhoeff tables, as UIDAI uses for the last digit of an Aadhaar number.

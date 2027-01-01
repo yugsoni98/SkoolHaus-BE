@@ -22,6 +22,7 @@ from app.modules.academic.years import require_open
 from app.modules.audit.writer import audit
 from app.modules.identity.models import Person
 from app.modules.identity.normalise import normalise_phone
+from app.modules.people import gov_ids
 from app.modules.people.guardians import name_key
 from app.modules.people.models import Enrolment, Guardian, Student, StudentGuardian
 from app.modules.people.schemas import EnrolmentIn
@@ -75,16 +76,14 @@ async def find_existing(
     if pen:
         for sid in (
             await db.execute(
-                select(Student.id).where(Student.school_id == school_id, Student.pen == pen)
+                select(Student.id).where(Student.school_id == school_id, gov_ids.pen_is(pen))
             )
         ).scalars():
             reasons.setdefault(sid, set()).add("pen")
     if apaar_id:
         for sid in (
             await db.execute(
-                select(Student.id).where(
-                    Student.school_id == school_id, Student.apaar_id == apaar_id
-                )
+                select(Student.id).where(Student.school_id == school_id, gov_ids.apaar_is(apaar_id))
             )
         ).scalars():
             reasons.setdefault(sid, set()).add("apaar")

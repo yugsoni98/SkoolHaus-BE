@@ -24,6 +24,9 @@ which passes `/api` to the API so both share one address. The passwords in that 
 local ones; a real server needs `APP_ENV=production`, a real `SECRET_KEY`, a JWT key,
 `IDENTITY_ENCRYPTION_KEY` and `TOTP_ENCRYPTION_KEY` (each its own secret; to rotate one,
 put the new key first and keep the old one after a comma) and its own database passwords.
+`IDENTITY_ENCRYPTION_KEY` encrypts Aadhaar, PEN and APAAR ID and makes the keyed index that
+finds a pupil by PEN or APAAR ID; a record moves to the new key when it is saved again, so
+keep the old key until every record has been.
 
 ### Trying it on your own computer
 

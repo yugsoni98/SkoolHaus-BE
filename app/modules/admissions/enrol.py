@@ -12,7 +12,7 @@ from app.modules.academic.models import SchoolClass, Section
 from app.modules.admissions.models import Application
 from app.modules.admissions.service import _log
 from app.modules.audit.writer import audit
-from app.modules.people import guardians, matching
+from app.modules.people import gov_ids, guardians, matching
 from app.modules.people.matching import readmit
 from app.modules.people.models import PersonDocument, Student
 from app.modules.people.schemas import EnrolmentIn, GuardianIn, StudentIn
@@ -60,7 +60,7 @@ async def enrol(
             "Place the child in a section of the class they applied for",
             code="admissions.wrong_class",
         )
-    c = app.child
+    c = gov_ids.open_json(app.child)
     matches = await matching.find_existing(
         db,
         app.school_id,
@@ -141,7 +141,7 @@ async def _new_student(
     settings: PeopleSettings,
     actor_id: uuid.UUID | None,
 ) -> Student:
-    c = app.child
+    c = gov_ids.open_json(app.child)
     body = StudentIn(
         school_id=app.school_id,
         first_name=c["first_name"],

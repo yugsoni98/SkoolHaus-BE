@@ -26,6 +26,7 @@ from app.modules.academic.models import (
 from app.modules.academic.years import require_open
 from app.modules.audit.writer import audit
 from app.modules.identity.models import Person
+from app.modules.people import gov_ids
 from app.modules.people.models import (
     Enrolment,
     Guardian,
@@ -213,8 +214,8 @@ async def _tc_fields(db: AsyncSession, student: Student, body: TcIn) -> dict[str
         "left_on": student.left_on.isoformat() if student.left_on else None,
         "reason_for_leaving": body.reason_for_leaving or student.leaving_reason,
         "remarks": body.remarks,
-        "pen": student.pen,
-        "apaar_id": student.apaar_id,
+        "pen": gov_ids.pen_of(student),
+        "apaar_id": gov_ids.apaar_of(student),
     }
 
 
@@ -288,10 +289,13 @@ async def issue_tc(
         student_id=student.id,
         serial_number=serial,
         issued_on=today,
-        fields={
-            **await _tc_fields(db, student, body),
-            "all_dues_paid": "no" if open_dues else "yes",
-        },
+        # PEN and APAAR ID are sealed in the certificate's copy as on the pupil's record.
+        fields=gov_ids.seal_json(
+            {
+                **await _tc_fields(db, student, body),
+                "all_dues_paid": "no" if open_dues else "yes",
+            }
+        ),
         dues_cleared_by=actor_id,
         reissue_of=reissue_of,
         created_by=actor_id,
@@ -373,7 +377,9 @@ async def cancel(db: AsyncSession, tc: TransferCertificate, reason: str) -> None
     )
 
 
-def tc_out(t: TransferCertificate) -> dict[str, Any]:
+def tc_out(t: TransferCertificate, ids: bool = False) -> dict[str, Any]:
+    """The certificate; PEN and APAAR ID in full only with ids=True (people.student.read_ids),
+    otherwise their last four digits."""
     return {
         "id": str(t.id),
         "serial_number": t.serial_number,
@@ -381,7 +387,7 @@ def tc_out(t: TransferCertificate) -> dict[str, Any]:
         "duplicate": t.copy > 0,
         "issued_on": t.issued_on.isoformat(),
         "status": t.status,
-        "fields": t.fields,
+        "fields": gov_ids.open_json(t.fields, full=ids),
         "reissue_of": str(t.reissue_of) if t.reissue_of else None,
         "cancel_reason": t.cancel_reason,
     }
@@ -780,14 +786,15 @@ def _dmy(v: Any) -> Any:
     return v
 
 
-async def tc_pdf(db: AsyncSession, tc: TransferCertificate) -> bytes:
-    """The certificate to print and sign. The signatures are the school's to add by hand."""
+async def tc_pdf(db: AsyncSession, tc: TransferCertificate, ids: bool = True) -> bytes:
+    """The certificate to print and sign. The signatures are the school's to add by hand.
+    PEN and APAAR ID are printed in full only with ids=True, otherwise masked."""
     from app.core.pdf import text_pdf
     from app.modules.platform.logo import logo_image
 
     school = await db.get(School, tc.school_id)
     assert school is not None
-    f = tc.fields
+    f = gov_ids.open_json(tc.fields, full=ids)
     lines: list[tuple[str, int, bool]] = [
         (str(school.name.get("en") or next(iter(school.name.values()), "")), 16, True),
         ("TRANSFER CERTIFICATE" + (f"  (DUPLICATE {tc.copy})" if tc.copy else ""), 13, True),
