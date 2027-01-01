@@ -260,8 +260,9 @@ async def apply_to_open(
     settings: FeesSettings | None = None,
 ) -> dict[str, int]:
     """A concession approved after invoices were issued: take it off the pupil's invoices of
-    that year that are still open or part paid, with a ledger entry for each. An invoice that
-    is then paid beyond what it bills gives the extra back as credit, used on other dues."""
+    that year that aren't void, with a ledger entry for each. An invoice that is then paid
+    beyond what it bills gives the extra back as credit, used on other dues: a concession
+    given after the pupil has paid in full becomes credit on the account."""
     from app.modules.fees import ledger
     from app.modules.fees.invoices import status_of
     from app.modules.fees.models import FeeHead, Invoice, InvoiceLine
@@ -277,7 +278,7 @@ async def apply_to_open(
                 .where(
                     Invoice.student_id == row.student_id,
                     Invoice.year_id == row.year_id,
-                    Invoice.status.in_(("open", "part_paid")),
+                    Invoice.status.in_(("open", "part_paid", "paid")),
                     Invoice.structure_id.is_not(None),
                 )
                 .order_by(Invoice.due_on)

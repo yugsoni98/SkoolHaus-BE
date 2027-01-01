@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from fractions import Fraction
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import school_today
@@ -196,7 +196,14 @@ async def generate(
 ) -> dict[str, Any]:
     """Invoices for every pupil of the year (or one pupil, student_id) for instalments due up
     to `up_to`. A pupil who left and came back isn't billed for instalments due while they
-    were away; one voided because they left is billed again if it falls due after that."""
+    were away; one voided because they left is billed again if it falls due after that.
+    Two runs for the same year at the same moment (Generate pressed twice) take turns on a
+    lock, so the second finds the invoices the first made and bills nobody again."""
+    if not dry_run:
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"fees:generate:{year.id}"},
+        )
     school = await db.get(School, year.school_id)
     assert school is not None
     structures = list(

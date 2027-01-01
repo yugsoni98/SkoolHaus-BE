@@ -296,11 +296,19 @@ async def collect(
     return pay
 
 
+async def _lock(db: AsyncSession, pay: Payment) -> None:
+    """Hold the receipt's row until the change commits, reading it again first, so two
+    requests at the same moment (a cheque cleared twice, a cancel approved twice) take turns
+    and the second sees what the first did."""
+    await db.refresh(pay, with_for_update=True)
+
+
 async def clear_cheque(
     db: AsyncSession, pay: Payment, whole_family: bool, actor_id: uuid.UUID | None
 ) -> Payment:
     """A cheque that clears pays the dues as on the day it was handed in. One taken for the
     whole family settles every child's dues, as it was taken."""
+    await _lock(db, pay)
     if pay.method != "cheque" or pay.status != "pending":
         raise Conflict(
             "Only a cheque waiting to clear can be cleared", code="fees.not_pending_cheque"
@@ -333,6 +341,7 @@ async def bounce(
     """A cheque that bounces reopens what it paid. Money already refunded on it went out for
     a payment that never came in, so it is billed back to the family on an invoice of its
     own, and the journal still balances."""
+    await _lock(db, pay)
     if pay.method != "cheque" or pay.status not in ("pending", "cleared", "refunded"):
         raise Conflict("Only a cheque can bounce", code="fees.not_cheque")
     if pay.status in ("cleared", "refunded"):
@@ -716,6 +725,7 @@ async def cancel(
 ) -> Payment:
     """Cancel a receipt, or, where the school's settings ask for two people, ask for it to be
     cancelled; someone else then approves."""
+    await _lock(db, pay)
     _can_cancel(pay)
     if pay.cancel_requested_by is not None:
         raise Conflict(
@@ -740,6 +750,7 @@ async def cancel(
 async def decide_cancel(
     db: AsyncSession, pay: Payment, approve: bool, note: str | None, actor_id: uuid.UUID
 ) -> Payment:
+    await _lock(db, pay)
     if pay.cancel_requested_by is None or pay.status == "cancelled":
         raise Conflict(
             "Nobody has asked to cancel this receipt", code="fees.receipt_cancel_not_asked"
