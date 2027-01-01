@@ -116,6 +116,22 @@ class Guardian(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):
     erased_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
+class GuardianPhone(OrgScoped, Base):
+    """Each of a guardian's phone numbers, kept by a database trigger from guardian.phones.
+
+    Looking a number up in the JSON list can't use an index under row-level security (the
+    JSON "contains" operator isn't leakproof, so the database checks every row of the
+    table first), which made an import slower the more schools the server held. A plain
+    text number here is found through its index."""
+
+    __tablename__ = "guardian_phone"
+
+    guardian_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("guardian.id", ondelete="CASCADE"), primary_key=True
+    )
+    phone: Mapped[str] = mapped_column(primary_key=True, index=True)
+
+
 class StudentGuardian(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     __tablename__ = "student_guardian"
     __table_args__ = (UniqueConstraint("student_id", "guardian_id"),)

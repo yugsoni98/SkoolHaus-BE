@@ -25,6 +25,7 @@ from app.modules.people.models import (
     ConsentRecord,
     Guardian,
     GuardianMatchFlag,
+    GuardianPhone,
     PersonDocument,
     Student,
     StudentGuardian,
@@ -146,7 +147,12 @@ async def change(
 
 async def find_by_phone(db: AsyncSession, phone: str) -> list[Guardian]:
     number = normalise_phone(phone)
-    rows = await db.execute(select(Guardian).where(Guardian.phones.contains([number])))
+    rows = await db.execute(
+        select(Guardian)
+        .join(GuardianPhone, GuardianPhone.guardian_id == Guardian.id)
+        .where(GuardianPhone.phone == number)
+        .distinct()
+    )
     return list(rows.scalars())
 
 

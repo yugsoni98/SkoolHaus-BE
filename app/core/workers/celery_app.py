@@ -73,8 +73,16 @@ def run_async[T](fn: Callable[[async_sessionmaker[AsyncSession]], Awaitable[T]])
     return asyncio.run(_main())
 
 
+# Background jobs a person started (a big student import, a year's report cards) run on the
+# documents queue and may take longer than the few seconds other handlers need: stopping
+# one at four minutes threw its work away and, taken again from the queue, it started over.
+LONG_QUEUES = {"documents": (1500, 1800)}  # soft and hard limits, seconds
+
+
 def send_to_queue(handler_name: str, event_id: uuid.UUID, queue: str) -> None:
-    run_handler.apply_async(args=[handler_name, str(event_id)], queue=queue)
+    soft, hard = LONG_QUEUES.get(queue, (None, None))
+    limits = {"soft_time_limit": soft, "time_limit": hard} if soft else {}
+    run_handler.apply_async(args=[handler_name, str(event_id)], queue=queue, **limits)
 
 
 def _collect_then_send(

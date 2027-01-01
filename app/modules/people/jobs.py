@@ -52,9 +52,12 @@ async def student_import(
     check_only: bool,
     settings: PeopleSettings,
     account_id: uuid.UUID,
+    progress: Progress | None = None,
 ) -> dict[str, Any]:
     """Every row is checked; with check_only false every row is saved or none."""
     good, errors = await importer.check(db, year, sheet_text(raw))
+    if progress is not None:
+        await progress(25)
     counts = {
         "to_add": sum(1 for r in good if r["mode"] == "add"),
         "to_update": sum(1 for r in good if r["mode"] == "update"),
@@ -67,7 +70,7 @@ async def student_import(
             "errors": errors[:200],
             "error_count": len(errors),
         }
-    done = await importer.save(db, year, good, settings, account_id)
+    done = await importer.save(db, year, good, settings, account_id, progress)
     return {"valid_rows": len(good), **counts, **done, "errors": [], "error_count": 0}
 
 
@@ -155,6 +158,7 @@ async def run_import(db: AsyncSession, job: Job, progress: Progress) -> dict[str
             bool(p["check_only"]),
             PeopleSettings.model_validate(p["settings"]),
             job.account_id,
+            progress,
         )
 
 

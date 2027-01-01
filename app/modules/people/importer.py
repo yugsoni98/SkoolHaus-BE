@@ -11,6 +11,7 @@ import csv
 import io
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import date, timedelta
 from typing import Any
 
@@ -547,10 +548,15 @@ async def save(
     rows: list[dict[str, Any]],
     settings: PeopleSettings,
     actor_id: uuid.UUID | None,
+    progress: Callable[[int], Awaitable[None]] | None = None,
 ) -> dict[str, int]:
+    """Saves every row, reporting progress from 25% to 95% as it goes."""
     require_open(year)
     added = updated = flags = 0
-    for r in rows:
+    step = max(1, len(rows) // 20)
+    for n, r in enumerate(rows, start=1):
+        if progress is not None and n % step == 0:
+            await progress(25 + 70 * n // len(rows))
         if r["mode"] == "update":
             student = await _update(db, year, r, actor_id)
             updated += 1
