@@ -12,11 +12,12 @@ from app.modules.academic.models import SchoolClass, Section
 from app.modules.admissions.models import Application
 from app.modules.admissions.service import _log
 from app.modules.audit.writer import audit
-from app.modules.people import guardians
+from app.modules.people import guardians, matching
+from app.modules.people.matching import readmit
 from app.modules.people.models import PersonDocument, Student
 from app.modules.people.schemas import EnrolmentIn, GuardianIn, StudentIn
 from app.modules.people.settings import PeopleSettings
-from app.modules.people.students import create
+from app.modules.people.students import create, set_identity
 
 
 async def enrol(
@@ -28,7 +29,12 @@ async def enrol(
     exception_reason: str | None,
     board_reference: str | None,
     actor_id: uuid.UUID | None,
+    link_student_id: uuid.UUID | None = None,
+    create_anyway_reason: str | None = None,
 ) -> Student:
+    """Admit the child. When they look like a pupil the school already has (see
+    people.matching), staff either link the application to that pupil, who is admitted
+    again on their own record, or give a reason to create a new one anyway."""
     # Lock the application first, so two clicks on Admit can't make two students.
     locked = (
         await db.execute(
@@ -55,27 +61,30 @@ async def enrol(
             code="admissions.wrong_class",
         )
     c = app.child
-    body = StudentIn(
-        school_id=app.school_id,
-        first_name=c["first_name"],
-        middle_name=c.get("middle_name"),
-        last_name=c.get("last_name"),
-        birth_date=c["birth_date"],
-        gender=c["gender"],
-        admission_date=admission_date,
-        social_category=c.get("social_category"),
-        ews=c.get("ews"),
-        cwsn=c.get("cwsn"),
-        enrolment=EnrolmentIn(
-            section_id=section.id,
-            joined_on=admission_date,
-            rte=app.pool == "rte",
-            previous_status=c.get("previous_status"),
-            exception_reason=exception_reason,
-            board_reference=board_reference,
-        ),
+    matches = await matching.find_existing(
+        db,
+        app.school_id,
+        c["first_name"],
+        c.get("last_name"),
+        date.fromisoformat(str(c["birth_date"])),
+        [g["phone"] for g in app.guardians if g.get("phone")],
+        pen=c.get("pen"),
+        apaar_id=c.get("apaar_id"),
     )
-    student, _ = await create(db, body, settings, actor_id)
+    place = EnrolmentIn(
+        section_id=section.id,
+        joined_on=admission_date,
+        rte=app.pool == "rte",
+        previous_status=c.get("previous_status"),
+        exception_reason=exception_reason,
+        board_reference=board_reference,
+    )
+    if link_student_id is not None:
+        student = await _link(db, app, link_student_id, place, actor_id)
+    else:
+        matching.guard(matches, create_anyway_reason)
+        student = await _new_student(db, app, place, admission_date, settings, actor_id)
+        await matching.record_override(db, student, matches, create_anyway_reason)
     for i, g in enumerate(app.guardians):
         # A sibling's guardian is reused only when phone, name and relation all match.
         await guardians.attach(
@@ -89,7 +98,7 @@ async def enrol(
                 occupation=g.get("occupation"),
             ),
             g["relation"],
-            i == 0,
+            i == 0 and link_student_id is None,  # a linked pupil keeps their first contact
             "admission",
             actor_id,
         )
@@ -114,6 +123,70 @@ async def enrol(
         "admissions.application.enrolled",
         target_type="application",
         target_id=app.id,
-        changes={"student_id": str(student.id), "documents_moved": moved, "rte": app.pool == "rte"},
+        changes={
+            "student_id": str(student.id),
+            "documents_moved": moved,
+            "rte": app.pool == "rte",
+            "linked_to_existing": link_student_id is not None,
+        },
+    )
+    return student
+
+
+async def _new_student(
+    db: AsyncSession,
+    app: Application,
+    place: EnrolmentIn,
+    admission_date: date | None,
+    settings: PeopleSettings,
+    actor_id: uuid.UUID | None,
+) -> Student:
+    c = app.child
+    body = StudentIn(
+        school_id=app.school_id,
+        first_name=c["first_name"],
+        middle_name=c.get("middle_name"),
+        last_name=c.get("last_name"),
+        birth_date=c["birth_date"],
+        gender=c["gender"],
+        admission_date=admission_date,
+        social_category=c.get("social_category"),
+        ews=c.get("ews"),
+        cwsn=c.get("cwsn"),
+        enrolment=place,
+    )
+    student, _ = await create(db, body, settings, actor_id)
+    if c.get("pen") or c.get("apaar_id"):
+        await set_identity(db, student, None, False, None, c.get("pen"), c.get("apaar_id"))
+    return student
+
+
+async def _link(
+    db: AsyncSession,
+    app: Application,
+    student_id: uuid.UUID,
+    place: EnrolmentIn,
+    actor_id: uuid.UUID | None,
+) -> Student:
+    """The application is for a pupil already on record: admit them again on that record."""
+    student = await db.get(Student, student_id)
+    if student is None or student.school_id != app.school_id:
+        raise ValidationFailed("That pupil isn't in this school", code="admissions.link_student")
+    earlier = (
+        await db.execute(
+            select(Application.application_number).where(
+                Application.cycle_id == app.cycle_id,
+                Application.student_id == student.id,
+                Application.id != app.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if earlier is not None:
+        raise Conflict(
+            f"This pupil was already admitted in this cycle through application {earlier}",
+            code="admissions.already_admitted_in_cycle",
+        )
+    await readmit(
+        db, student, place, f"Application {app.application_number}", "admission", actor_id
     )
     return student

@@ -341,6 +341,8 @@ async def enrol_application(
         body.exception_reason,
         body.board_reference,
         actor.account_id,
+        link_student_id=body.link_student_id,
+        create_anyway_reason=body.create_anyway_reason,
     )
     return {
         "application": service.application_out(app),
