@@ -13,8 +13,8 @@ from app.modules.admissions.models import Application
 from app.modules.admissions.service import _log
 from app.modules.audit.writer import audit
 from app.modules.people import guardians
-from app.modules.people.models import Guardian, PersonDocument, Student
-from app.modules.people.schemas import EnrolmentIn, GuardianIn, LinkIn, StudentIn
+from app.modules.people.models import PersonDocument, Student
+from app.modules.people.schemas import EnrolmentIn, GuardianIn, StudentIn
 from app.modules.people.settings import PeopleSettings
 from app.modules.people.students import create
 
@@ -77,25 +77,21 @@ async def enrol(
     )
     student, _ = await create(db, body, settings, actor_id)
     for i, g in enumerate(app.guardians):
-        existing: Guardian | None = None
-        if g.get("phone"):
-            found = await guardians.find_by_phone(db, g["phone"])
-            existing = found[0] if found else None  # a sibling's guardian already on record
-        if existing is None:
-            existing = await guardians.create(
-                db,
-                app.org_id,
-                GuardianIn(
-                    first_name=g["first_name"],
-                    last_name=g.get("last_name"),
-                    phones=[g["phone"]] if g.get("phone") else [],
-                    email=g.get("email"),
-                    occupation=g.get("occupation"),
-                ),
-                actor_id,
-            )
-        await guardians.link(
-            db, student, existing, LinkIn(relation=g["relation"], is_primary=i == 0), actor_id
+        # A sibling's guardian is reused only when phone, name and relation all match.
+        await guardians.attach(
+            db,
+            student,
+            GuardianIn(
+                first_name=g["first_name"],
+                last_name=g.get("last_name"),
+                phones=[g["phone"]] if g.get("phone") else [],
+                email=g.get("email"),
+                occupation=g.get("occupation"),
+            ),
+            g["relation"],
+            i == 0,
+            "admission",
+            actor_id,
         )
     docs = (
         await db.execute(
@@ -109,6 +105,7 @@ async def enrol(
         d.subject_type, d.subject_id = "student", student.id
         moved += 1
     before = app.status
+    app = locked
     app.status, app.student_id = "enrolled", student.id
     await db.flush()
     await _log(db, app, before, "enrolled", None, actor_id)

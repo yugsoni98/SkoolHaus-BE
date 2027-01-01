@@ -1,9 +1,11 @@
 """Guardians and their links to students. A guardian account reaches only linked children."""
 
+import re
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,7 +21,14 @@ from app.modules.identity.accounts import NewAccount, create_account
 from app.modules.identity.invites import send_invite
 from app.modules.identity.models import LoginIdentity, Person, UserAccount
 from app.modules.identity.normalise import normalise_email, normalise_phone
-from app.modules.people.models import Guardian, Student, StudentGuardian
+from app.modules.people.models import (
+    ConsentRecord,
+    Guardian,
+    GuardianMatchFlag,
+    PersonDocument,
+    Student,
+    StudentGuardian,
+)
 from app.modules.people.schemas import GuardianIn, GuardianPatch, LinkIn, LinkPatch
 
 
@@ -124,6 +133,189 @@ async def find_by_phone(db: AsyncSession, phone: str) -> list[Guardian]:
     number = normalise_phone(phone)
     rows = await db.execute(select(Guardian).where(Guardian.phones.contains([number])))
     return list(rows.scalars())
+
+
+_TITLES = {"mr", "mrs", "ms", "miss", "shri", "sri", "smt", "shrimati", "kumari", "km", "dr"}
+
+
+def name_key(first: str | None, last: str | None = None) -> str:
+    """One spelling of a name to compare: lower case, no dots or titles, single spaces."""
+    text_ = re.sub(r"[^\w\s]", " ", f"{first or ''} {last or ''}".lower())
+    return " ".join(w for w in text_.split() if w not in _TITLES)
+
+
+async def _relations(db: AsyncSession, guardian_id: uuid.UUID) -> set[str]:
+    rows = await db.execute(
+        select(StudentGuardian.relation).where(StudentGuardian.guardian_id == guardian_id)
+    )
+    return set(rows.scalars())
+
+
+async def attach(
+    db: AsyncSession,
+    student: Student,
+    body: GuardianIn,
+    relation: str,
+    is_primary: bool,
+    source: str,
+    actor_id: uuid.UUID | None,
+) -> tuple[Guardian, int]:
+    """Link a guardian from an import row or an application to a child. A guardian on record
+    is reused only when the phone, the name and the relation all match. The same phone with
+    another name (a father and mother sharing a number, or a mistyped one) makes a new
+    guardian; where that other person isn't already this child's, staff get a "possible same
+    family" flag. Never links one guardian to the same child twice. Returns the guardian and
+    how many flags were raised."""
+    key = name_key(body.first_name, body.last_name)
+    phones = _phones(body.phones)
+    mine = (
+        await db.execute(
+            select(Guardian, Person, StudentGuardian.relation)
+            .join(StudentGuardian, StudentGuardian.guardian_id == Guardian.id)
+            .join(Person, Person.id == Guardian.person_id)
+            .where(StudentGuardian.student_id == student.id)
+        )
+    ).all()
+    for g, p, rel in mine:
+        if name_key(p.first_name, p.last_name) != key:
+            continue
+        if (phones and set(phones) & set(g.phones)) or (not phones and rel == relation):
+            return g, 0  # already this child's guardian
+    linked = {g.id for g, _, _ in mine}
+    others: list[tuple[Guardian, str]] = []
+    for number in phones[:1]:
+        for g in await find_by_phone(db, number):
+            if g.id in linked:
+                continue  # the child's other parent on the same phone
+            who = await db.get(Person, g.person_id)
+            assert who is not None
+            rels = await _relations(db, g.id)
+            if name_key(who.first_name, who.last_name) != key:
+                others.append((g, "other_name"))
+            elif rels and relation not in rels:
+                others.append((g, "other_relation"))
+            else:  # a sibling's guardian already on record
+                await link(
+                    db, student, g, LinkIn(relation=relation, is_primary=is_primary), actor_id
+                )
+                return g, 0
+    guardian = await create(db, student.org_id, body, actor_id)
+    await link(db, student, guardian, LinkIn(relation=relation, is_primary=is_primary), actor_id)
+    for other, why in others:
+        flag = GuardianMatchFlag(
+            id=uuid7(),
+            org_id=student.org_id,
+            school_id=student.school_id,
+            student_id=student.id,
+            guardian_id=guardian.id,
+            other_guardian_id=other.id,
+            reason=why,
+            source=source,
+            created_by=actor_id,
+        )
+        db.add(flag)
+        await db.flush()
+        await audit(
+            db,
+            "people.guardian.flagged",
+            target_type="student",
+            target_id=student.id,
+            changes={
+                "guardian_id": str(guardian.id),
+                "other_guardian_id": str(other.id),
+                "reason": why,
+                "source": source,
+            },
+        )
+    return guardian, len(others)
+
+
+async def resolve_flag(
+    db: AsyncSession, flag: GuardianMatchFlag, action: str, actor_id: uuid.UUID | None
+) -> GuardianMatchFlag:
+    """separate: they are different people, keep both. merge: the new guardian was the one on
+    record all along; its children, documents and consents move over and it is removed."""
+    if flag.status != "open":
+        raise Conflict("This has already been settled", code="people.flag_closed")
+    now = datetime.now(UTC)
+    if action == "merge":
+        new = await db.get(Guardian, flag.guardian_id)
+        keep = await db.get(Guardian, flag.other_guardian_id)
+        assert new is not None
+        assert keep is not None
+        if new.account_id:
+            raise Conflict(
+                "This guardian already signs in; merge them by hand",
+                code="people.merge_account",
+            )
+        moved = []
+        for row in (
+            await db.execute(select(StudentGuardian).where(StudentGuardian.guardian_id == new.id))
+        ).scalars():
+            has = (
+                await db.execute(
+                    select(StudentGuardian.id).where(
+                        StudentGuardian.student_id == row.student_id,
+                        StudentGuardian.guardian_id == keep.id,
+                    )
+                )
+            ).first()
+            if has is None:
+                row.guardian_id = keep.id
+                moved.append(str(row.student_id))
+            else:
+                await db.delete(row)
+        await db.execute(
+            update(ConsentRecord)
+            .where(ConsentRecord.guardian_id == new.id)
+            .values(guardian_id=keep.id)
+        )
+        await db.execute(
+            update(PersonDocument)
+            .where(PersonDocument.subject_type == "guardian", PersonDocument.subject_id == new.id)
+            .values(subject_id=keep.id)
+        )
+        keep.phones = list(dict.fromkeys([*keep.phones, *new.phones]))[:3]
+        keep.email = keep.email or new.email
+        keep.occupation = keep.occupation or new.occupation
+        # Flags that named the merged guardian now name the one kept; any that end up
+        # naming one guardian twice are settled by this merge.
+        for col in (GuardianMatchFlag.guardian_id, GuardianMatchFlag.other_guardian_id):
+            await db.execute(
+                update(GuardianMatchFlag).where(col == new.id).values({col.key: keep.id})
+            )
+        await db.execute(
+            update(GuardianMatchFlag)
+            .where(
+                GuardianMatchFlag.status == "open",
+                GuardianMatchFlag.guardian_id == GuardianMatchFlag.other_guardian_id,
+            )
+            .values(status="merged", resolved_by=actor_id, resolved_at=now)
+        )
+        await db.refresh(flag)
+        await db.flush()
+        await db.execute(delete(Guardian).where(Guardian.id == new.id))
+        await db.flush()
+        if keep.account_id:
+            await permissions.invalidate(db, keep.org_id, [keep.account_id])
+        await audit(
+            db,
+            "people.guardian.merged",
+            target_type="guardian",
+            target_id=keep.id,
+            changes={"merged": str(new.id), "students": moved, "flag_id": str(flag.id)},
+        )
+    else:
+        flag.status, flag.resolved_by, flag.resolved_at = "separate", actor_id, now
+        await db.flush()
+    await audit(
+        db,
+        "people.guardian_flag.resolved",
+        target_type="student",
+        target_id=flag.student_id,
+        changes={"flag_id": str(flag.id), "action": action},
+    )
+    return flag
 
 
 async def _clear_primary(db: AsyncSession, student_id: uuid.UUID) -> None:
