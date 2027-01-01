@@ -273,6 +273,7 @@ async def list_timetables(year_id: uuid.UUID, actor: CurrentActor, db: TenantDB)
                 "name": t.name,
                 "status": t.status,
                 "bell_schedule_id": str(t.bell_schedule_id),
+                "based_on_id": str(t.based_on_id) if t.based_on_id else None,
                 "generated_at": t.generated_at.isoformat() if t.generated_at else None,
                 "published_at": t.published_at.isoformat() if t.published_at else None,
             }
@@ -298,7 +299,7 @@ async def put_slot(
     tt_id: uuid.UUID, body: SlotIn, request: Request, actor: CurrentActor, db: TenantDB
 ) -> dict[str, Any]:
     not_during_support(actor)
-    tt = await _tt(db, actor, tt_id, MANAGE)
+    tt = await service.editable(db, await _tt(db, actor, tt_id, MANAGE), actor.account_id)
     section = await db.get(Section, body.section_id)
     if section is None or section.school_id != tt.school_id:
         raise NotFound(code="record.not_found")
@@ -316,24 +317,48 @@ async def put_slot(
         s,
         actor.account_id,
     )
-    return {"id": str(row.id), "day": row.day, "period": row.period, "locked": row.locked}
-
-
-@router.delete("/timetables/{tt_id}/slots", status_code=204, dependencies=[require(MANAGE)])
-async def delete_slot(tt_id: uuid.UUID, body: SlotOut, actor: CurrentActor, db: TenantDB) -> None:
-    from sqlalchemy import delete
-
-    not_during_support(actor)
-    tt = await _tt(db, actor, tt_id, MANAGE)
-    await db.execute(
-        delete(TimetableSlot).where(
-            TimetableSlot.timetable_id == tt.id,
-            TimetableSlot.section_id == body.section_id,
-            TimetableSlot.day == body.day,
-            TimetableSlot.period == body.period,
-            TimetableSlot.subject_id == body.subject_id,
-        )
+    await audit(
+        db,
+        "timetable.slot.changed",
+        target_type="timetable",
+        target_id=tt.id,
+        changes={
+            "section_id": str(section.id),
+            "day": row.day,
+            "period": row.period,
+            "subject_id": str(row.subject_id),
+            "teacher_id": str(row.teacher_id) if row.teacher_id else None,
+        },
     )
+    return {
+        "id": str(row.id),
+        "day": row.day,
+        "period": row.period,
+        "locked": row.locked,
+        "timetable_id": str(tt.id),
+        "timetable_status": tt.status,
+    }
+
+
+@router.delete("/timetables/{tt_id}/slots", dependencies=[require(MANAGE)])
+async def delete_slot(
+    tt_id: uuid.UUID, body: SlotOut, actor: CurrentActor, db: TenantDB
+) -> dict[str, Any]:
+    """Removes a period. On the published timetable the removal goes into its draft copy."""
+    not_during_support(actor)
+    tt = await service.editable(db, await _tt(db, actor, tt_id, MANAGE), actor.account_id)
+    n = await service.delete_slot(
+        db,
+        tt,
+        {
+            "section_id": body.section_id,
+            "day": body.day,
+            "period": body.period,
+            "subject_id": body.subject_id,
+        },
+        actor.account_id,
+    )
+    return {"deleted": n, "timetable_id": str(tt.id), "timetable_status": tt.status}
 
 
 @router.post("/timetables/{tt_id}/generate", dependencies=[require(MANAGE)])

@@ -251,3 +251,135 @@ async def test_list_timetables_of_a_year(client: AsyncClient) -> None:
     names = [t["name"] for t in r.json()["items"]]
     assert names == ["Term 2", "Term 1"]
     assert all(t["status"] == "draft" for t in r.json()["items"])
+
+
+async def test_the_live_timetable_changes_only_by_publishing(client: AsyncClient) -> None:
+    import uuid
+
+    from sqlalchemy import select
+
+    from app.core.db.session import unit_of_work
+    from app.core.db.tenant import apply_tenant
+    from app.core.events.models import OutboxEvent
+
+    setup, owner, year, _secs, teachers, subjects = await tt_school(client)
+    tt = (
+        await client.post(
+            f"{TT}/timetables", headers=owner, json={"year_id": year["id"], "name": "Term 1"}
+        )
+    ).json()
+    await client.post(f"{TT}/timetables/{tt['id']}/generate", headers=owner)
+    assert (await client.post(f"{TT}/timetables/{tt['id']}/publish", headers=owner)).json()[
+        "status"
+    ] == "published"
+    live = f"{TT}/timetables/{tt['id']}"
+    before = (await client.get(live, headers=owner)).json()["slots"]
+    t0 = teachers[subjects[0]]
+    today = today_ist()
+    monday = today + timedelta(days=(7 - today.weekday()) % 7 or 7)
+    sug = (
+        await client.get(
+            f"{TT}/substitutions/suggest",
+            headers=owner,
+            params={"year_id": year["id"], "on": str(monday), "teacher_id": t0},
+        )
+    ).json()["periods"]
+    covered = []
+    for p in sug[:2]:
+        r = await client.post(
+            f"{TT}/substitutions",
+            headers=owner,
+            json={
+                "date": str(monday),
+                "slot_id": p["slot_id"],
+                "substitute_id": p["candidates"][0]["teacher_id"],
+            },
+        )
+        assert r.status_code == 201, r.text
+        covered.append(p)
+
+    # an edit of the published timetable goes into a draft copy of it
+    gone = next(s for s in before if s["id"] == covered[0]["slot_id"])
+    r = await client.request(
+        "DELETE",
+        f"{live}/slots",
+        headers=owner,
+        json={k: gone[k] for k in ("section_id", "day", "period", "subject_id")},
+    )
+    assert r.status_code == 200, r.text
+    draft_id = r.json()["timetable_id"]
+    assert draft_id != tt["id"]
+    assert (r.json()["timetable_status"], r.json()["deleted"]) == ("draft", 1)
+    assert (await client.get(live, headers=owner)).json()["slots"] == before
+    listed = (
+        await client.get(f"{TT}/timetables", headers=owner, params={"year_id": year["id"]})
+    ).json()["items"]
+    draft = next(x for x in listed if x["id"] == draft_id)
+    assert (draft["status"], draft["based_on_id"]) == ("draft", tt["id"])
+    # a second edit goes to the same draft: the period back, then out again
+    r = await client.put(
+        f"{live}/slots",
+        headers=owner,
+        json={
+            "section_id": gone["section_id"],
+            "day": gone["day"],
+            "period": gone["period"],
+            "subject_id": gone["subject_id"],
+        },
+    )
+    assert r.json()["timetable_id"] == draft_id, r.text
+    r = await client.request(
+        "DELETE",
+        f"{live}/slots",
+        headers=owner,
+        json={k: gone[k] for k in ("section_id", "day", "period", "subject_id")},
+    )
+    assert r.json()["timetable_id"] == draft_id
+    # teachers and families still see the published one; the cover still stands
+    subs = (
+        await client.get(
+            f"{TT}/substitutions",
+            headers=owner,
+            params={"school_id": str(setup.jaipur), "on": str(monday)},
+        )
+    ).json()["items"]
+    assert len(subs) == 2
+
+    # publishing the draft needs the publish permission
+    teacher = bearer(await token_for(setup.org_id, uuid.UUID(t0)), setup.jaipur)
+    assert (
+        await client.post(f"{TT}/timetables/{draft_id}/publish", headers=teacher)
+    ).status_code == 403
+    r = await client.post(f"{TT}/timetables/{draft_id}/publish", headers=owner)
+    assert r.json()["status"] == "published"
+    # cover for the removed period is cancelled; the other moves to the new timetable
+    subs = (
+        await client.get(
+            f"{TT}/substitutions",
+            headers=owner,
+            params={"school_id": str(setup.jaipur), "on": str(monday)},
+        )
+    ).json()["items"]
+    assert [s["period"] for s in subs] == [covered[1]["period"]]
+    new_slots = (await client.get(f"{TT}/timetables/{draft_id}", headers=owner)).json()["slots"]
+    assert not any(s["id"] == covered[1]["slot_id"] for s in new_slots)
+    async with unit_of_work() as db:
+        await apply_tenant(db, setup.org_id)
+        names = list(
+            (
+                await db.execute(
+                    select(OutboxEvent.payload).where(
+                        OutboxEvent.org_id == setup.org_id,
+                        OutboxEvent.name == "timetable.substitution_cancelled",
+                    )
+                )
+            ).scalars()
+        )
+    assert [n["period"] for n in names] == [covered[0]["period"]]
+    # the old one is archived and can't change
+    old = await client.put(
+        f"{live}/slots",
+        headers=owner,
+        json={k: gone[k] for k in ("section_id", "day", "period", "subject_id")},
+    )
+    assert old.json()["error"]["code"] == "timetable.archived"

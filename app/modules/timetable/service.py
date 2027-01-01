@@ -117,8 +117,11 @@ async def put_slot(
     settings: TimetableSettings,
     actor_id: uuid.UUID | None,
 ) -> TimetableSlot:
-    if tt.status == "archived":
-        raise Conflict("An archived timetable can't change", code="timetable.archived")
+    if tt.status != "draft":
+        raise Conflict(
+            "Only a draft changes; the published timetable changes by publishing a draft",
+            code="timetable.not_draft",
+        )
     bells = await db.get(BellSchedule, tt.bell_schedule_id)
     assert bells is not None
     if day not in bells.days or period not in period_numbers(bells):
@@ -200,6 +203,170 @@ async def put_slot(
     return row
 
 
+async def editable(db: AsyncSession, tt: Timetable, actor_id: uuid.UUID | None) -> Timetable:
+    """Where a change to this timetable goes. A draft takes changes itself. The published
+    timetable never changes in place: its changes go into a draft copy, made on the first
+    change, and reach teachers and families only when that copy is published."""
+    if tt.status == "archived":
+        raise Conflict("An archived timetable can't change", code="timetable.archived")
+    if tt.status == "draft":
+        return tt
+    draft = (
+        await db.execute(
+            select(Timetable)
+            .where(Timetable.based_on_id == tt.id, Timetable.status == "draft")
+            .order_by(Timetable.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if draft is not None:
+        return draft
+    draft = Timetable(
+        id=uuid7(),
+        org_id=tt.org_id,
+        school_id=tt.school_id,
+        year_id=tt.year_id,
+        name=tt.name,
+        bell_schedule_id=tt.bell_schedule_id,
+        status="draft",
+        based_on_id=tt.id,
+        unplaced=tt.unplaced,
+        created_by=actor_id,
+    )
+    db.add(draft)
+    await db.flush()
+    for slot in (
+        await db.execute(select(TimetableSlot).where(TimetableSlot.timetable_id == tt.id))
+    ).scalars():
+        db.add(
+            TimetableSlot(
+                id=uuid7(),
+                org_id=slot.org_id,
+                school_id=slot.school_id,
+                timetable_id=draft.id,
+                section_id=slot.section_id,
+                day=slot.day,
+                period=slot.period,
+                subject_id=slot.subject_id,
+                group_id=slot.group_id,
+                teacher_id=slot.teacher_id,
+                room_id=slot.room_id,
+                locked=slot.locked,
+                created_by=actor_id,
+            )
+        )
+    await db.flush()
+    await audit(
+        db,
+        "timetable.draft_copied",
+        target_type="timetable",
+        target_id=draft.id,
+        changes={"from": str(tt.id)},
+    )
+    return draft
+
+
+async def cancel_substitutions(
+    db: AsyncSession, subs: list[Substitution], why: str, actor_id: uuid.UUID | None
+) -> int:
+    """Removes cover that no longer has a period to cover, and tells the covering teacher."""
+    for sub in subs:
+        await emit(
+            db,
+            "timetable.substitution_cancelled",
+            {
+                "substitution_id": str(sub.id),
+                "substitute_id": str(sub.substitute_id),
+                "date": sub.on_date.isoformat(),
+                "period": sub.period,
+                "reason": why,
+            },
+        )
+        await audit(
+            db,
+            "timetable.substitution.cancelled",
+            target_type="substitution",
+            target_id=sub.id,
+            changes={"date": sub.on_date.isoformat(), "period": sub.period, "reason": why},
+        )
+        await db.delete(sub)
+    await db.flush()
+    return len(subs)
+
+
+async def delete_slot(
+    db: AsyncSession, tt: Timetable, where: dict[str, Any], actor_id: uuid.UUID | None
+) -> int:
+    """Deletes a period from a draft. Any cover arranged for it is cancelled with it."""
+    rows = list(
+        (
+            await db.execute(
+                select(TimetableSlot).where(
+                    TimetableSlot.timetable_id == tt.id,
+                    *[getattr(TimetableSlot, k) == v for k, v in where.items()],
+                )
+            )
+        ).scalars()
+    )
+    if not rows:
+        return 0
+    subs = list(
+        (
+            await db.execute(
+                select(Substitution).where(Substitution.slot_id.in_([r.id for r in rows]))
+            )
+        ).scalars()
+    )
+    await cancel_substitutions(db, subs, "period removed", actor_id)
+    for r in rows:
+        await db.delete(r)
+    await db.flush()
+    await audit(
+        db,
+        "timetable.slot.deleted",
+        target_type="timetable",
+        target_id=tt.id,
+        changes={k: str(v) for k, v in where.items()},
+    )
+    return len(rows)
+
+
+async def _move_cover(
+    db: AsyncSession, old_ids: list[uuid.UUID], new: Timetable, actor_id: uuid.UUID | None
+) -> None:
+    """Cover arranged on the timetable being replaced moves to the same period of the new
+    one; cover for a period the new one no longer has is cancelled."""
+    from app.modules.attendance.sheet import today
+
+    if not old_ids:
+        return
+    future = list(
+        (
+            await db.execute(
+                select(Substitution, TimetableSlot)
+                .join(TimetableSlot, TimetableSlot.id == Substitution.slot_id)
+                .where(TimetableSlot.timetable_id.in_(old_ids), Substitution.on_date >= today())
+            )
+        ).all()
+    )
+    if not future:
+        return
+    slots = {
+        (s.section_id, s.day, s.period, s.subject_id): s
+        for s in (
+            await db.execute(select(TimetableSlot).where(TimetableSlot.timetable_id == new.id))
+        ).scalars()
+    }
+    gone = []
+    for sub, old in future:
+        match = slots.get((old.section_id, old.day, old.period, old.subject_id))
+        if match is None or match.teacher_id == sub.substitute_id:
+            gone.append(sub)
+        else:
+            sub.slot_id, sub.absent_teacher_id = match.id, match.teacher_id
+    await cancel_substitutions(db, gone, "timetable changed", actor_id)
+
+
 async def publish(db: AsyncSession, tt: Timetable, actor_id: uuid.UUID | None) -> Timetable:
     if tt.status != "draft":
         raise Conflict("Only a draft can be published", code="timetable.not_draft")
@@ -208,6 +375,17 @@ async def publish(db: AsyncSession, tt: Timetable, actor_id: uuid.UUID | None) -
     ).scalar_one()
     if not n:
         raise Conflict("This timetable has no periods yet", code="timetable.empty")
+    old = list(
+        (
+            await db.execute(
+                select(Timetable.id).where(
+                    Timetable.year_id == tt.year_id,
+                    Timetable.status == "published",
+                    Timetable.id != tt.id,
+                )
+            )
+        ).scalars()
+    )
     await db.execute(
         update(Timetable)
         .where(
@@ -218,6 +396,7 @@ async def publish(db: AsyncSession, tt: Timetable, actor_id: uuid.UUID | None) -
     await db.flush()
     tt.status, tt.published_at = "published", datetime.now(UTC)
     await db.flush()
+    await _move_cover(db, old, tt, actor_id)
     await emit(
         db, "timetable.published", {"timetable_id": str(tt.id), "school_id": str(tt.school_id)}
     )
@@ -281,6 +460,9 @@ async def grid(
     return {
         "timetable_id": str(tt.id),
         "status": tt.status,
+        "name": tt.name,
+        "based_on_id": str(tt.based_on_id) if tt.based_on_id else None,
+        "published_at": tt.published_at.isoformat() if tt.published_at else None,
         "days": bells.days,
         "periods": bells.periods,
         "slots": [
