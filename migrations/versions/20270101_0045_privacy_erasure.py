@@ -2,7 +2,7 @@
 consent records that can't be changed or deleted
 
 Revision ID: 0045
-Revises: 0040
+Revises: 0044
 Create Date: 2027-01-01
 """
 
@@ -15,7 +15,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from migrations.columns import U
 
 revision: str = "0045"
-down_revision: str | None = "0040"
+down_revision: str | None = "0044"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

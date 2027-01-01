@@ -2,7 +2,7 @@
 bell schedule can have a shorter day (such as a Saturday half day)
 
 Revision ID: 0044
-Revises: 0040
+Revises: 0043
 Create Date: 2027-01-01
 """
 
@@ -14,7 +14,7 @@ from alembic import op
 from migrations.columns import J
 
 revision: str = "0044"
-down_revision: str | None = "0040"
+down_revision: str | None = "0043"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
