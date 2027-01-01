@@ -176,7 +176,9 @@ async def test_bank_statement_pairs_lines_with_receipts(client: AsyncClient) -> 
         params={"school_id": str(uuid.uuid4())},
         content=csv.encode(),
     )
-    assert other.json()["unmatched"] == 3  # another school's receipts never pair
+    # A school that isn't the organisation's own is refused outright, so another school's
+    # receipts can never pair with this statement.
+    assert other.status_code == 404, other.text
 
 
 async def test_test_checkout_records_the_receipt_once(client: AsyncClient) -> None:
