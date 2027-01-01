@@ -310,13 +310,17 @@ async def rollover(
         )
         counts["calendar_entries"] += 1
 
+    # Each class moves to the next grade's class in the new year. Where there is none (a
+    # school that opens class 7 next year) the pupils are unplaced until staff add it or
+    # choose; only class 12, the last grade there is, leaves the school by default.
     by_grade = {
         (c.grade_level, c.board): nc for c, nc in ((c, class_map[c.id]) for c in old_classes)
     }
     promotion = []
     for c in old_classes:
         idx = GRADE_CODES.index(c.grade_level)
-        nxt = by_grade.get((GRADE_CODES[idx + 1], c.board)) if idx + 1 < len(GRADE_CODES) else None
+        last = idx + 1 >= len(GRADE_CODES)
+        nxt = None if last else by_grade.get((GRADE_CODES[idx + 1], c.board))
         rows.append(
             PromotionMap(
                 id=uuid7(),
@@ -326,15 +330,17 @@ async def rollover(
                 to_year_id=new.id,
                 from_class_id=c.id,
                 to_class_id=nxt.id if nxt else None,
-                leaves=nxt is None,
+                leaves=last,
             )
         )
         promotion.append(
             {
                 "from": c.name,
+                "from_class_id": str(c.id),
                 "from_grade": c.grade_level,
                 "to": nxt.name if nxt else None,
-                "leaves": nxt is None,
+                "leaves": last,
+                "unplaced": nxt is None and not last,
             }
         )
 

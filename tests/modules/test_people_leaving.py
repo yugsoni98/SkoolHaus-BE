@@ -120,25 +120,40 @@ async def test_end_of_year_promotion(client: AsyncClient) -> None:
         )
     ).json()["new_year_id"]
     url = f"{P}/years/{year['id']}/promote"
-    detain = [kids["Chetan"]["enrolment"]["id"]]
-    dry = (await client.post(url, headers=owner, json={"to_year_id": nxt, "detain": detain})).json()
+    choice = {
+        "to_year_id": nxt,
+        "detain": [kids["Chetan"]["enrolment"]["id"]],
+        "leaving_class_ids": [secs["Class 2 A"]["class_id"]],  # this school ends at class 2
+    }
+    dry = (await client.post(url, headers=owner, json=choice)).json()
     assert dry["counts"] == {
         "promoted": 2,
         "detained": 1,
+        "held_back": 0,
         "passed_out": 1,
         "already_done": 0,
+        "finished": 0,
         "unplaced": 0,
     }
+    assert dry["early"] is True  # the test year runs well past today
+    refused = await client.post(url, headers=owner, json={**choice, "dry_run": False})
+    assert refused.json()["error"]["code"] == "people.promote_early"
     real = (
         await client.post(
-            url, headers=owner, json={"to_year_id": nxt, "detain": detain, "dry_run": False}
+            url,
+            headers=owner,
+            json={**choice, "dry_run": False, "early_reason": "Board results came early"},
         )
     ).json()
     assert real["counts"] == dry["counts"]
     again = (
-        await client.post(url, headers=owner, json={"to_year_id": nxt, "dry_run": False})
+        await client.post(
+            url,
+            headers=owner,
+            json={"to_year_id": nxt, "dry_run": False, "early_reason": "Checking it again"},
+        )
     ).json()
-    assert again["counts"]["already_done"] == 4
+    assert again["counts"]["already_done"] == 3  # Dia stays until the year ends
     new_tree = (await client.get(f"{A}/structure", headers=owner, params={"year_id": nxt})).json()
     names = {s["id"]: s["display_name"]["en"] for c in new_tree["classes"] for s in c["sections"]}
     asha = (
@@ -154,4 +169,4 @@ async def test_end_of_year_promotion(client: AsyncClient) -> None:
     ).json()["items"][0]
     assert names[chetan["section_id"]] == "Class 1 A"
     dia = (await client.get(f"{P}/students/{kids['Dia']['id']}", headers=owner)).json()
-    assert dia["status"] == "passed_out"
+    assert dia["status"] == "enrolled"

@@ -2,6 +2,7 @@
 
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
@@ -34,6 +35,7 @@ from app.modules.people.models import (
 from app.modules.people.schemas import TcIn
 from app.modules.people.settings import PeopleSettings
 from app.modules.people.students import full_name
+from app.modules.platform.lists import GRADE_CODES
 from app.modules.platform.models import School
 
 _ONES = (
@@ -208,6 +210,17 @@ async def _tc_fields(db: AsyncSession, student: Student, body: TcIn) -> dict[str
     }
 
 
+@dataclass
+class Choices:
+    """What staff decided for this promotion run."""
+
+    detain: set[uuid.UUID] = field(default_factory=set)  # enrolment ids kept back by choice
+    promote_anyway: set[uuid.UUID] = field(default_factory=set)  # failed, promoted by choice
+    leaving_class_ids: set[uuid.UUID] = field(default_factory=set)  # this year's classes
+    early_reason: str | None = None
+    last_class: str | None = None  # the school's last class, from its settings
+
+
 DuesCheck = Callable[[AsyncSession, Student], Awaitable[int | None]]
 DUES_CHECKS: list[DuesCheck] = []
 """Each returns what the student still owes, or None where it has no say (fees off)."""
@@ -369,33 +382,82 @@ def tc_out(t: TransferCertificate) -> dict[str, Any]:
 # Promotion ----------------------------------------------------------------------------
 
 
+def last_month_starts(year: AcademicYear) -> date:
+    return year.end_date.replace(day=1)
+
+
+async def _failed(db: AsyncSession, year: AcademicYear) -> set[uuid.UUID]:
+    """Pupils whose latest published result this year is a fail. Empty when the exams
+    module is off or nothing is published."""
+    from app.core.modules.guard import module_on
+
+    if not await module_on(db, year.school_id, "exams"):
+        return set()
+    from app.modules.exams.models import AssessmentPlan, ExamResult
+
+    latest: dict[uuid.UUID, str] = {}
+    rows = await db.execute(
+        select(ExamResult.student_id, ExamResult.result)
+        .join(AssessmentPlan, AssessmentPlan.id == ExamResult.plan_id)
+        .where(
+            AssessmentPlan.year_id == year.id,
+            AssessmentPlan.published_at.is_not(None),
+            ExamResult.published.is_(True),
+        )
+        .order_by(AssessmentPlan.published_at)
+    )
+    for sid, result in rows.all():
+        latest[sid] = result  # the last published plan wins
+    return {sid for sid, r in latest.items() if r == "fail"}
+
+
+def _name(c: SchoolClass) -> str:
+    return str((c.name or {}).get("en") or c.grade_level)
+
+
 async def promote(
     db: AsyncSession,
     year: AcademicYear,
-    to_year: AcademicYear,
-    detain: set[uuid.UUID],
+    to_year: AcademicYear | None,
+    choices: Choices,
     dry_run: bool,
     actor_id: uuid.UUID | None,
 ) -> dict[str, Any]:
-    if to_year.school_id != year.school_id or to_year.start_date <= year.start_date:
-        raise ValidationFailed(
-            "Promote into a later year of the same school", code="people.promote_year"
-        )
-    require_open(to_year)
-    moves = {
-        m.from_class_id: m
-        for m in (
-            await db.execute(
-                select(PromotionMap).where(
-                    PromotionMap.from_year_id == year.id, PromotionMap.to_year_id == to_year.id
-                )
+    """Move each pupil of the year into the next grade's class of the new year.
+
+    - The next class is found by grade order in the new year. With none there (a school
+      opening class 7 next year, a class added later, a map row gone) the pupils are
+      unplaced: they stay in their class for staff to place, never passed out.
+    - Pupils pass out only from the school's last class (class 12 unless the school's
+      settings say another) or a class staff chose to leave.
+    - A pupil whose latest published result is a fail is held back, unless staff promote
+      them anyway; either way it is on record.
+    - Before the year's last month a run needs a reason. An early run places pupils in the
+      new year but keeps them in this year's class, so invoices, notices and counts still
+      find them; a run from the last month on closes this year's places.
+
+    With no new year yet (a dry run before the rollover), the preview uses this year's open
+    classes and sections as the new year's, which is what the rollover will make."""
+    if to_year is not None:
+        if to_year.school_id != year.school_id or to_year.start_date <= year.start_date:
+            raise ValidationFailed(
+                "Promote into a later year of the same school", code="people.promote_year"
             )
-        ).scalars()
-    }
-    if not moves:
+        require_open(to_year)
+    elif not dry_run:
         raise ValidationFailed(
             "Roll the year over first, so classes in the new year exist",
             code="people.promote_no_map",
+        )
+    today = date.today()
+    runs_from = last_month_starts(year)
+    early = today < runs_from and year.status != "closed"
+    if early and not dry_run and not choices.early_reason:
+        raise ValidationFailed(
+            f"Promotion runs from {runs_from.isoformat()}, the year's last month. To run it "
+            "now, give the reason.",
+            code="people.promote_early",
+            details={"runs_from": runs_from.isoformat()},
         )
     old_classes = {
         c.id: c
@@ -403,37 +465,84 @@ async def promote(
             await db.execute(select(SchoolClass).where(SchoolClass.year_id == year.id))
         ).scalars()
     }
-    new_classes = list(
-        (await db.execute(select(SchoolClass).where(SchoolClass.year_id == to_year.id))).scalars()
-    )
-    same_grade = {(c.grade_level, c.board): c for c in new_classes}
-    sections: dict[uuid.UUID, list[Section]] = {}
-    for s in (
-        await db.execute(
-            select(Section)
-            .where(Section.year_id == to_year.id, Section.status == "open")
-            .order_by(Section.name)
-        )
-    ).scalars():
-        sections.setdefault(s.class_id, []).append(s)
-    filled: dict[uuid.UUID, int] = dict(
-        (
-            await db.execute(
-                select(Enrolment.section_id, func.count())
-                .where(Enrolment.year_id == to_year.id)
-                .group_by(Enrolment.section_id)
-            )
-        ).all()
-    )
-    already = set(
-        (
-            await db.execute(select(Enrolment.student_id).where(Enrolment.year_id == to_year.id))
-        ).scalars()
-    )
     old_sections = {
         s.id: s
         for s in (await db.execute(select(Section).where(Section.year_id == year.id))).scalars()
     }
+    if to_year is not None:
+        new_classes = list(
+            (
+                await db.execute(select(SchoolClass).where(SchoolClass.year_id == to_year.id))
+            ).scalars()
+        )
+        new_sections = list(
+            (
+                await db.execute(
+                    select(Section)
+                    .where(Section.year_id == to_year.id, Section.status == "open")
+                    .order_by(Section.name)
+                )
+            ).scalars()
+        )
+        moves = {
+            m.from_class_id: m
+            for m in (
+                await db.execute(
+                    select(PromotionMap).where(
+                        PromotionMap.from_year_id == year.id,
+                        PromotionMap.to_year_id == to_year.id,
+                    )
+                )
+            ).scalars()
+        }
+        filled: dict[uuid.UUID, int] = dict(
+            (
+                await db.execute(
+                    select(Enrolment.section_id, func.count())
+                    .where(Enrolment.year_id == to_year.id)
+                    .group_by(Enrolment.section_id)
+                )
+            ).all()
+        )
+        placed_next: dict[uuid.UUID, Enrolment] = {
+            e.student_id: e
+            for e in (
+                await db.execute(select(Enrolment).where(Enrolment.year_id == to_year.id))
+            ).scalars()
+        }
+    else:  # the rollover's copy, previewed
+        new_classes = [c for c in old_classes.values() if c.status == "open"]
+        new_sections = sorted(
+            (s for s in old_sections.values() if s.status == "open"), key=lambda s: s.name
+        )
+        moves, filled, placed_next = {}, {}, {}
+    new_by_id = {c.id: c for c in new_classes}
+    by_grade: dict[tuple[str, str | None], SchoolClass] = {}
+    for c in sorted(new_classes, key=lambda c: c.position):
+        by_grade.setdefault((c.grade_level, c.board), c)
+        by_grade.setdefault((c.grade_level, None), c)
+    sections: dict[uuid.UUID, list[Section]] = {}
+    for sec in new_sections:
+        sections.setdefault(sec.class_id, []).append(sec)
+    last_grade = choices.last_class or GRADE_CODES[-1]
+
+    def same_grade(c: SchoolClass) -> SchoolClass | None:
+        return by_grade.get((c.grade_level, c.board)) or by_grade.get((c.grade_level, None))
+
+    def next_class(c: SchoolClass) -> SchoolClass | None:
+        m = moves.get(c.id)
+        if m is not None and m.to_class_id in new_by_id:
+            return new_by_id[m.to_class_id]
+        idx = GRADE_CODES.index(c.grade_level)
+        if idx + 1 >= len(GRADE_CODES):
+            return None
+        nxt = GRADE_CODES[idx + 1]
+        return by_grade.get((nxt, c.board)) or by_grade.get((nxt, None))
+
+    def leaves(c: SchoolClass) -> bool:
+        return c.id in choices.leaving_class_ids or c.grade_level == last_grade
+
+    failed = await _failed(db, year)
     current = list(
         (
             await db.execute(
@@ -444,48 +553,137 @@ async def promote(
             )
         ).scalars()
     )
-    counts = {"promoted": 0, "detained": 0, "passed_out": 0, "already_done": 0, "unplaced": 0}
-    unplaced: list[dict[str, str]] = []
-    start = to_year.start_date
+    people = {
+        st.id: (st, p)
+        for st, p in (
+            await db.execute(
+                select(Student, Person)
+                .join(Person, Person.id == Student.person_id)
+                .where(Student.id.in_([e.student_id for e in current]))
+            )
+        ).all()
+    }
+    counts = {
+        "promoted": 0,
+        "detained": 0,
+        "held_back": 0,
+        "passed_out": 0,
+        "already_done": 0,
+        "finished": 0,
+        "unplaced": 0,
+    }
+    per_class: dict[uuid.UUID, dict[str, Any]] = {}
+    for c in sorted(
+        old_classes.values(), key=lambda c: (GRADE_CODES.index(c.grade_level), c.position)
+    ):
+        if c.status != "open" and not any(e.class_id == c.id for e in current):
+            continue
+        target = next_class(c)
+        per_class[c.id] = {
+            "from_class_id": str(c.id),
+            "from": _name(c),
+            "from_grade": c.grade_level,
+            "to_class_id": str(target.id) if target and to_year is not None else None,
+            "to": _name(target) if target else None,
+            "leaves": leaves(c),
+            "pupils": 0,
+            "promoted": 0,
+            "detained": 0,
+            "passed_out": 0,
+            "unplaced": 0,
+        }
+    unplaced: list[dict[str, Any]] = []
+    held: list[dict[str, Any]] = []
+    overrides: list[str] = []
+    start = to_year.start_date if to_year else year.end_date
+
+    def who(e: Enrolment) -> dict[str, Any]:
+        st, p = people[e.student_id]
+        return {
+            "enrolment_id": str(e.id),
+            "student_id": str(st.id),
+            "name": full_name(p),
+            "admission_number": st.admission_number,
+            "class": _name(old_classes[e.class_id]),
+        }
+
     for e in current:
-        if e.student_id in already or e.status != "active":
+        cls = old_classes[e.class_id]
+        row = per_class.get(cls.id)
+        if row is not None:
+            row["pupils"] += 1
+        done_next = placed_next.get(e.student_id)
+        if done_next is not None or e.status != "active":
+            if e.status == "active" and done_next is not None and not early:
+                # Placed by an early run or by hand: this year's place closes now.
+                counts["finished"] += 1
+                if not dry_run:
+                    moved_to = new_by_id.get(done_next.class_id)
+                    kept_back = moved_to is not None and moved_to.grade_level == cls.grade_level
+                    e.status = "detained" if kept_back else "promoted"
+                    e.result = e.result or e.status
+            else:
+                counts["already_done"] += 1
+            continue
+        student = people[e.student_id][0]
+        if student.status != "enrolled":
             counts["already_done"] += 1
             continue
-        cls = old_classes[e.class_id]
-        m = moves.get(e.class_id)
-        if e.id in detain:
-            target, outcome = same_grade.get((cls.grade_level, cls.board)), "detained"
-        elif m is None or m.leaves:
-            outcome, target = "passed_out", None
+        detain_by_choice = e.id in choices.detain
+        fails = e.student_id in failed
+        if fails and not detain_by_choice:
+            if e.id in choices.promote_anyway:
+                overrides.append(str(e.id))
+            else:
+                held.append(who(e))
+        keep_back = detain_by_choice or (fails and e.id not in choices.promote_anyway)
+        if keep_back:
+            target, outcome = same_grade(cls), "detained"
+        elif leaves(cls):
+            target, outcome = None, "passed_out"
         else:
-            target = next((c for c in new_classes if c.id == m.to_class_id), None)
-            outcome = "promoted"
+            target, outcome = next_class(cls), "promoted"
         if outcome == "passed_out":
             counts["passed_out"] += 1
-            if not dry_run:
+            if row is not None:
+                row["passed_out"] += 1
+            if not dry_run and not early:  # an early run leaves them in school until the end
                 e.status, e.result = "passed_out", e.result or "promoted"
-                student = await db.get(Student, e.student_id)
-                assert student is not None
                 student.status, student.left_on = "passed_out", year.end_date
             continue
         if target is None:
             counts["unplaced"] += 1
-            unplaced.append({"enrolment_id": str(e.id), "why": "no class in the new year"})
+            if row is not None:
+                row["unplaced"] += 1
+            unplaced.append(
+                {
+                    **who(e),
+                    "why": "no class for the next grade in the new year"
+                    if outcome == "promoted"
+                    else "no class of this grade in the new year",
+                }
+            )
             continue
         name = old_sections[e.section_id].name if e.section_id in old_sections else None
-        options = sections.get(target.id, [])
-        options = sorted(options, key=lambda s: s.name != name)  # same letter first
+        options = sorted(sections.get(target.id, []), key=lambda s: s.name != name)
         place = next((s for s in options if filled.get(s.id, 0) < s.hard_limit), None)
         if place is None:
             counts["unplaced"] += 1
-            unplaced.append({"enrolment_id": str(e.id), "why": "every section is full"})
+            if row is not None:
+                row["unplaced"] += 1
+            unplaced.append({**who(e), "why": "every section is full"})
             continue
         filled[place.id] = filled.get(place.id, 0) + 1
         counts[outcome] += 1
-        if dry_run:
+        if row is not None:
+            row[outcome] += 1
+        if keep_back and fails and not detain_by_choice:
+            counts["held_back"] += 1
+        if dry_run or to_year is None:
             continue
-        e.status = outcome
         e.result = "detained" if outcome == "detained" else (e.result or "promoted")
+        if not early:
+            e.status = outcome
         db.add(
             Enrolment(
                 id=uuid7(),
@@ -504,7 +702,7 @@ async def promote(
                 created_by=actor_id,
             )
         )
-    if not dry_run:
+    if not dry_run and to_year is not None:
         try:
             await db.flush()
         except IntegrityError as exc:
@@ -516,9 +714,27 @@ async def promote(
             "people.year.promoted",
             target_type="academic_year",
             target_id=year.id,
-            changes={"to_year": str(to_year.id), **counts},
+            changes={
+                "to_year": str(to_year.id),
+                **counts,
+                "early": early,
+                "early_reason": choices.early_reason if early else None,
+                "detained_by_choice": sorted(str(x) for x in choices.detain),
+                "held_back_for_results": [h["enrolment_id"] for h in held],
+                "promoted_despite_fail": overrides,
+                "leaving_classes": sorted(str(x) for x in choices.leaving_class_ids),
+            },
         )
-    return {"dry_run": dry_run, "counts": counts, "unplaced": unplaced}
+    return {
+        "dry_run": dry_run,
+        "to_year_id": str(to_year.id) if to_year else None,
+        "early": early,
+        "runs_from": runs_from.isoformat(),
+        "counts": counts,
+        "classes": list(per_class.values()),
+        "held_back": held,
+        "unplaced": unplaced,
+    }
 
 
 TC_LINES = (

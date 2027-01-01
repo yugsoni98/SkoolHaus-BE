@@ -297,6 +297,13 @@ class TcCancelIn(BaseModel):
 
 
 class PromoteIn(BaseModel):
-    to_year_id: uuid.UUID
+    # Leave it out for a dry run before the rollover; the year's rollover is used if done.
+    to_year_id: uuid.UUID | None = None
     dry_run: bool = True
     detain: list[uuid.UUID] = Field(default=[], max_length=2000)  # enrolment ids
+    # Pupils whose published result is a fail, promoted by staff's choice (enrolment ids).
+    promote_anyway: list[uuid.UUID] = Field(default=[], max_length=2000)
+    # This year's classes whose pupils leave the school (besides the school's last class).
+    leaving_class_ids: list[uuid.UUID] = Field(default=[], max_length=100)
+    # Needed to run before the year's last month.
+    early_reason: str | None = Field(default=None, min_length=10, max_length=300)

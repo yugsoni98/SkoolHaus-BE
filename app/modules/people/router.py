@@ -15,7 +15,7 @@ from app.core.http.deps import TenantDB
 from app.core.http.errors import Forbidden, NotFound, ValidationFailed
 from app.core.http.pagination import page_from_rows, paginate
 from app.core.http.sensitive import redact
-from app.modules.academic.models import AcademicYear, Section
+from app.modules.academic.models import AcademicYear, PromotionMap, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.audit.writer import audit
 from app.modules.identity.models import Person, UserAccount
@@ -1044,17 +1044,36 @@ async def tc_cancel(
 
 @router.post("/years/{year_id}/promote", dependencies=[require("people.student.promote")])
 async def promote(
-    year_id: uuid.UUID, body: PromoteIn, actor: CurrentActor, db: TenantDB
+    year_id: uuid.UUID, body: PromoteIn, request: Request, actor: CurrentActor, db: TenantDB
 ) -> dict[str, Any]:
+    """Dry run by default: the classes, where each moves, and how many pupils move, are held
+    back, pass out or wait unplaced. With no rollover yet the dry run previews it."""
     not_during_support(actor)
     year = await db.get(AcademicYear, year_id)
-    to_year = await db.get(AcademicYear, body.to_year_id)
-    if year is None or to_year is None:
+    if year is None:
         raise NotFound(code="record.not_found")
     await visibility.require_school(actor, "people.student.promote", year.school_id)
-    return await leaving.promote(
-        db, year, to_year, set(body.detain), body.dry_run, actor.account_id
+    to_year: AcademicYear | None = None
+    if body.to_year_id is not None:
+        to_year = await db.get(AcademicYear, body.to_year_id)
+        if to_year is None:
+            raise NotFound(code="record.not_found")
+    else:
+        rolled = (
+            await db.execute(
+                select(PromotionMap.to_year_id).where(PromotionMap.from_year_id == year.id).limit(1)
+            )
+        ).scalar_one_or_none()
+        to_year = await db.get(AcademicYear, rolled) if rolled else None
+    settings = await people_settings(request, db, actor, year.school_id)
+    choices = leaving.Choices(
+        detain=set(body.detain),
+        promote_anyway=set(body.promote_anyway),
+        leaving_class_ids=set(body.leaving_class_ids),
+        early_reason=body.early_reason,
+        last_class=settings.last_class,
     )
+    return await leaving.promote(db, year, to_year, choices, body.dry_run, actor.account_id)
 
 
 # Import and export --------------------------------------------------------------------
