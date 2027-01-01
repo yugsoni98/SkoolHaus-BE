@@ -13,6 +13,25 @@ IST = ZoneInfo("Asia/Kolkata")
 IC = f"{T}/iclock"
 
 
+async def _added_days_ago(setup, serial: str, days: int = 30) -> None:  # type: ignore[no-untyped-def]
+    """Punches dated before a machine was added are not counted, so tests date it back."""
+    from datetime import UTC, timedelta
+
+    from sqlalchemy import update
+
+    from app.core.db.session import unit_of_work
+    from app.core.db.tenant import apply_tenant
+    from app.modules.attendance.models import AttendanceDevice
+
+    async with unit_of_work() as db:
+        await apply_tenant(db, setup.org_id)
+        await db.execute(
+            update(AttendanceDevice)
+            .where(AttendanceDevice.serial == serial)
+            .values(created_at=datetime.now(UTC) - timedelta(days=days))
+        )
+
+
 async def _teacher_profile(client: AsyncClient, owner, setup):  # type: ignore[no-untyped-def]
     acct = await make_member(setup, "subject_teacher", "sections")
     r = await client.post(
@@ -39,6 +58,7 @@ async def test_punch_machine_builds_staff_days(client: AsyncClient) -> None:
     )
     assert dev.status_code == 201, dev.text
     key = dev.json()["key"]
+    await _added_days_ago(setup, "CQZ7232460123")
     assert dev.json()["push_path"] == f"/iclock/k/{key}/"
     assert dev.json()["has_key"] is True
     KC = f"{IC}/k/{key}"
@@ -66,7 +86,7 @@ async def test_punch_machine_builds_staff_days(client: AsyncClient) -> None:
     assert hello.text.startswith("GET OPTION FROM: CQZ7232460123\n")
     assert "ATTLOGStamp=0" in hello.text
 
-    day = last_weekday()
+    day = last_weekday(back=1)
     lines = "\n".join(
         [
             f"101\t{day} 08:55:10\t0\t1\t0\t0\t0",
@@ -82,11 +102,12 @@ async def test_punch_machine_builds_staff_days(client: AsyncClient) -> None:
         params={"SN": "CQZ7232460123", "table": "ATTLOG", "Stamp": "9999"},
         content=lines,
     )
-    assert r.text == "OK: 5"
+    # every line read is acknowledged, the unreadable one too, so none is sent again
+    assert r.text == "OK: 6"
     again = await client.post(
         f"{KC}/cdata", params={"SN": "CQZ7232460123", "table": "ATTLOG"}, content=lines
     )
-    assert again.text == "OK: 0"
+    assert again.text == "OK: 6"
     assert (await client.get(f"{KC}/getrequest", params={"SN": "CQZ7232460123"})).text == "OK"
     assert (
         "ATTLOGStamp=9999" in (await client.get(f"{KC}/cdata", params={"SN": "CQZ7232460123"})).text

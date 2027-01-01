@@ -121,3 +121,6 @@ class DevicePunch(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     raw: Mapped[str] = mapped_column(String(200))
     staff_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     student_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    # kept but not counted: "future" (far ahead of the server's clock) or "before_device"
+    # (dated before the machine was added), both signs of a wrong clock on the machine
+    flag: Mapped[str | None] = mapped_column(String(16), default=None)

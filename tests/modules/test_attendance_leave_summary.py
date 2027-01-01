@@ -118,7 +118,8 @@ async def test_summary_and_the_shortage_report(client: AsyncClient) -> None:
     assert (s0["teaching_days"], s0["present_days"], s0["absent_days"]) == (4, 0.5, 3)
     assert s0["percent"] == 12.5
     assert s0["below_minimum"] is True
-    assert s0["days_short"] == 3
+    # 10.5 of 14 days reaches 75%: each day attended adds a teaching day too
+    assert s0["days_short"] == 10
     s1 = (await client.get(f"{T}/students/{kids[1]['id']}/summary", headers=th)).json()
     assert (s1["percent"], s1["late"]) == (100.0, 4)
     rep = await client.get(f"{T}/reports/shortage", headers=th, params={"year_id": year["id"]})
