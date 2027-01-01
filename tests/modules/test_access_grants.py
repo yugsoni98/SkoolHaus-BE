@@ -3,6 +3,7 @@
 import uuid
 
 import pytest
+from httpx import AsyncClient
 
 from app.core.db.session import unit_of_work
 from app.core.db.tenant import TenantContext, apply_tenant, tenant_scope
@@ -11,6 +12,7 @@ from app.modules.access import permissions, service
 from app.modules.access.models import Role
 from app.modules.access.permissions import Scope
 from tests.access_helpers import get_account, grantor_for, make_member, make_org_setup
+from tests.identity_helpers import bearer, token_for
 
 
 async def _run(setup, fn):  # type: ignore[no-untyped-def]
@@ -158,3 +160,51 @@ def test_scope_contains_checks_sections() -> None:
     teaches = Scope(sections=frozenset({sec}), section_schools=frozenset({a}))
     assert teaches.contains(Scope(sections=frozenset({sec}), section_schools=frozenset({a})))
     assert not Scope().contains(Scope(sections=frozenset({sec}), section_schools=frozenset({a})))
+
+
+async def test_lower_roles_cannot_lock_out_higher_ones(client: AsyncClient) -> None:
+    setup = await make_org_setup()
+    u = "/api/v1/identity/accounts"
+    jaipur_admin = await make_member(setup, "school_admin", "schools", [setup.jaipur])
+    h = bearer(await token_for(setup.org_id, jaipur_admin))
+    # A principal of both schools holds more than the Jaipur admin does.
+    both = await make_member(setup, "principal", "schools", [setup.jaipur, setup.ajmer])
+    r = await client.patch(f"{u}/{both}", headers=h, json={"action": "disable"})
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] == "access.target_outranks"
+    desk = await make_member(setup, "front_desk", "schools", [setup.jaipur])
+    r = await client.patch(f"{u}/{desk}", headers=h, json={"action": "lock"})
+    assert r.status_code == 200, r.text
+    # Even an organisation-wide admin can't act on the owner.
+    org_admin = await make_member(setup, "school_admin")
+    ho = bearer(await token_for(setup.org_id, org_admin))
+    r = await client.patch(f"{u}/{setup.owner_id}", headers=ho, json={"action": "disable"})
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "access.owner_only"
+    assert (await get_account(setup, setup.owner_id)).status != "disabled"
+    r = await client.patch(f"{u}/{both}", headers=ho, json={"action": "lock"})
+    assert r.status_code == 200, r.text
+
+
+async def test_only_an_owner_records_an_owners_leaving(client: AsyncClient) -> None:
+    setup = await make_org_setup()
+    owner_h = bearer(await token_for(setup.org_id, setup.owner_id))
+    prof = await client.post(
+        "/api/v1/people/staff",
+        headers=owner_h,
+        json={
+            "account_id": str(setup.owner_id),
+            "designation": "Director",
+            "main_school_id": str(setup.jaipur),
+            "joined_on": "2020-04-01",
+        },
+    )
+    assert prof.status_code == 201, prof.text
+    hr = bearer(await token_for(setup.org_id, await make_member(setup, "hr")))
+    r = await client.post(
+        f"/api/v1/people/staff/{prof.json()['id']}/leave",
+        headers=hr,
+        json={"on": "2026-12-31", "reason": "Resigned"},
+    )
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] == "access.owner_only"

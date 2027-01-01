@@ -12,7 +12,7 @@ from app.core.http.deps import TenantDB
 from app.core.http.errors import Conflict, Forbidden, NotFound
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.access.models import RoleAssignment
-from app.modules.access.service import assign
+from app.modules.access.service import assign, check_can_act_on
 from app.modules.audit.writer import audit
 from app.modules.identity.accounts import NewAccount, create_account
 from app.modules.identity.invites import send_invite
@@ -181,6 +181,7 @@ async def change_account(
     account, person = await _load(db, actor, account_id, "identity.account.manage")
     if account.id == actor.account_id:
         raise Conflict("You can't lock or disable your own account", code="identity.self_change")
+    await check_can_act_on(db, actor.perms, account.id)
     if body.action == "unlock":
         if account.status == "disabled":
             raise Conflict("A disabled account stays disabled", code="identity.account_disabled")

@@ -386,6 +386,37 @@ async def unassign(session: AsyncSession, grantor: Grantor, assignment_id: uuid.
     )
 
 
+async def check_owner_target(
+    session: AsyncSession, actor_perms: Effective, target_id: uuid.UUID
+) -> Effective:
+    """No one but an organisation owner may lock, disable or end an owner's account."""
+    target = await perms.compute(session, target_id)
+    if OWNER in target.templates and OWNER not in actor_perms.templates:
+        raise Forbidden("Only an owner can change an owner's account", code="access.owner_only")
+    return target
+
+
+async def check_can_act_on(
+    session: AsyncSession, actor_perms: Effective, target_id: uuid.UUID
+) -> None:
+    """Locking or disabling someone needs everything they hold, as far as they hold it, so
+    a lower role can't lock out a higher one. Codes someone holds only over their own
+    records (a parent's, a pupil's) give no power over others and don't count."""
+    target = await check_owner_target(session, actor_perms, target_id)
+    wider = sorted(
+        code
+        for code, scope in target.codes.items()
+        if (scope.org or scope.schools or scope.sections)
+        and not (actor_perms.has(code) and actor_perms.scope(code).contains(scope))
+    )
+    if wider:
+        raise Forbidden(
+            "This person holds access you don't have, so you can't change their account",
+            code="access.target_outranks",
+            details={"codes": wider},
+        )
+
+
 async def upgrade_templates(session: AsyncSession) -> int:
     """Give each organisation's template roles the codes added since their version. Runs at
     start-up after the permission sync; returns how many roles changed."""
