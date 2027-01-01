@@ -85,6 +85,39 @@ async def post(
     return j
 
 
+async def reverse(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    school_id: uuid.UUID,
+    on: date,
+    memo: str,
+    source_type: str,
+    source_id: uuid.UUID,
+    of_types: tuple[str, ...],
+    actor_id: uuid.UUID | None = None,
+) -> Journal | None:
+    """The mirror of every journal of these kinds posted for one source: what was debited is
+    credited and the other way round, account by account and student by student."""
+    rows = (
+        await db.execute(
+            select(
+                JournalLine.account,
+                JournalLine.student_id,
+                func.sum(JournalLine.debit - JournalLine.credit),
+            )
+            .join(Journal, Journal.id == JournalLine.journal_id)
+            .where(Journal.source_id == source_id, Journal.source_type.in_(of_types))
+            .group_by(JournalLine.account, JournalLine.student_id)
+        )
+    ).all()
+    legs = [
+        Leg(a, credit=int(v), student_id=sid) if v > 0 else Leg(a, debit=-int(v), student_id=sid)
+        for a, sid, v in rows
+        if v
+    ]
+    return await post(db, org_id, school_id, on, memo, source_type, source_id, legs, actor_id)
+
+
 async def student_balance(db: AsyncSession, student_id: uuid.UUID) -> int:
     """What the student owes (positive) or has paid ahead (negative)."""
     total = (

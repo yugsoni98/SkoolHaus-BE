@@ -86,8 +86,18 @@ async def kid(
     setup,
     section: str,  # type: ignore[no-untyped-def]
     name: str = "Asha",
+    admitted: date | None = None,
     **kw: Any,
 ) -> dict[str, Any]:
+    """A pupil admitted before the year began (so every instalment is billed), unless
+    `admitted` says otherwise."""
+    on = admitted or date.today() - timedelta(days=100)
     return await add_student(
-        client, owner, setup.jaipur, None, name, enrolment={"section_id": section, **kw}
+        client,
+        owner,
+        setup.jaipur,
+        None,
+        name,
+        admission_date=str(on),
+        enrolment={"section_id": section, **kw},
     )

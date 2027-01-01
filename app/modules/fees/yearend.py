@@ -88,10 +88,13 @@ async def open_dues(db: AsyncSession, student: Student) -> int | None:
 
 
 def register() -> None:
+    from app.modules.fees.invoices import void_after_leaving
     from app.modules.people import leaving
 
     if open_dues not in leaving.DUES_CHECKS:
         leaving.DUES_CHECKS.append(open_dues)
+    if void_after_leaving not in leaving.LEAVE_HOOKS:
+        leaving.LEAVE_HOOKS.append(void_after_leaving)
 
 
 __all__ = ["carry_forward", "open_dues", "register", "uuid"]

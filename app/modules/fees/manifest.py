@@ -27,6 +27,11 @@ manifest = ModuleManifest(
         PermissionDef(
             "fees.payment.refund", "Refund payments and mark cheques bounced", sensitive=True
         ),
+        PermissionDef(
+            "fees.payment.cancel",
+            "Cancel receipts entered by mistake, or approve another's cancelling",
+            sensitive=True,
+        ),
         PermissionDef("fees.concession.request", "Ask for a fee concession for a student"),
         PermissionDef(
             "fees.concession.approve", "Approve or reject fee concessions", sensitive=True
