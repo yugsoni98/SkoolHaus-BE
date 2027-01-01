@@ -126,6 +126,13 @@ async def reach(db: AsyncSession, n: Notice, default_language: str) -> list[Reac
     return out
 
 
+async def audience(db: AsyncSession, n: Notice) -> list[tuple[uuid.UUID, uuid.UUID | None]]:
+    """(account, guardian) pairs the notice reaches in the app."""
+    return [
+        (r.account_id, r.guardian_id) for r in await reach(db, n, "en") if r.account_id is not None
+    ]
+
+
 async def reached_anyone(db: AsyncSession, n: Notice) -> bool:
     """Whether a published notice got to anyone, in the app or by text."""
     if (
