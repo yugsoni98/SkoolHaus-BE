@@ -27,6 +27,7 @@ class AccessClaims:
     impersonated_by: uuid.UUID | None
     issued_at: datetime
     mfa_setup_only: bool = False
+    support_write: bool = False  # a support session that may change things
 
 
 def issue_access_token(
@@ -39,6 +40,7 @@ def issue_access_token(
     impersonated_by: uuid.UUID | None = None,
     expires_at: datetime | None = None,
     mfa_setup_only: bool = False,
+    support_write: bool = False,
 ) -> str:
     s = get_settings()
     now = datetime.now(UTC)
@@ -60,6 +62,8 @@ def issue_access_token(
         claims["imp"] = str(impersonated_by)
     if mfa_setup_only:
         claims["mso"] = True
+    if impersonated_by and support_write:
+        claims["spw"] = True
     ring = key_ring()
     return jwt.encode(claims, ring.private, algorithm="EdDSA", headers={"kid": ring.kid})
 
@@ -88,6 +92,7 @@ def decode_access_token(token: str) -> AccessClaims:
             impersonated_by=uuid.UUID(data["imp"]) if data.get("imp") else None,
             issued_at=datetime.fromtimestamp(int(data["iat"]), UTC),
             mfa_setup_only=bool(data.get("mso", False)),
+            support_write=bool(data.get("spw", False)),
         )
     except jwt.ExpiredSignatureError as exc:
         raise NotAuthenticated("Your sign-in has expired", code="auth.token_expired") from exc

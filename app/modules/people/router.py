@@ -17,6 +17,7 @@ from app.core.http.pagination import page_from_rows, paginate
 from app.core.http.sensitive import redact
 from app.modules.academic.models import AcademicYear, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
+from app.modules.access.service import check_owner_target
 from app.modules.audit.writer import audit
 from app.modules.identity.models import Person, UserAccount
 from app.modules.people import (
@@ -864,6 +865,8 @@ async def staff_leave(
         raise ValidationFailed(
             "Ask another admin to record your own leaving", code="people.leave_self"
         )
+    # Leaving ends the account's access, so an owner's leaving is an owner's to record.
+    await check_owner_target(db, actor.perms, row.account_id)
     row = await staff.leave(db, row, body.on, body.reason, actor.account_id)
     return staff.staff_out(row, await _staff_name(db, row))
 

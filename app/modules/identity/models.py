@@ -30,6 +30,7 @@ class UserAccount(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):
     perm_version: Mapped[int] = mapped_column(Integer, default=1)
     last_sign_in_at: Mapped[datetime | None] = mapped_column(default=None)
     locked_until: Mapped[datetime | None] = mapped_column(default=None)
+    invite_accepted_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class Credential(IdMixin, TimestampMixin, OrgScoped, Base):
@@ -97,4 +98,5 @@ class AuthSession(IdMixin, TimestampMixin, OrgScoped, Base):
     revoked_at: Mapped[datetime | None] = mapped_column(default=None)
     revoked_reason: Mapped[str | None] = mapped_column(String(40), default=None)
     impersonated_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    support_write: Mapped[bool] = mapped_column(Boolean, default=False)  # support sessions only
     note: Mapped[str | None] = mapped_column(Text, default=None)

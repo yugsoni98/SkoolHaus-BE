@@ -4,9 +4,11 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
-from app.core.http.errors import NotAuthenticated
+from app.core.http.errors import Forbidden, NotAuthenticated
 from app.modules.identity.sessions import is_revoked
 from app.modules.identity.tokens import AccessClaims, decode_access_token
+
+READ_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
 async def bearer_claims(request: Request) -> AccessClaims:
@@ -18,6 +20,15 @@ async def bearer_claims(request: Request) -> AccessClaims:
     if await is_revoked(claims.session_id):
         raise NotAuthenticated("You have been signed out", code="auth.session_revoked")
     request.state.org_id = str(claims.org_id)
+    if (
+        claims.impersonated_by is not None
+        and not claims.support_write
+        and request.method not in READ_METHODS
+    ):
+        raise Forbidden(
+            "This support session can only look, not change anything",
+            code="auth.support_read_only",
+        )
     return claims
 
 

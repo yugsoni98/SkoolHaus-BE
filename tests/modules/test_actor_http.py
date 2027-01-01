@@ -118,7 +118,10 @@ async def test_setup_only_token_reaches_only_mfa_setup(client: httpx.AsyncClient
     r = await client.get("/api/v1/me", headers=h)
     assert r.status_code == 403
     assert r.json()["error"]["code"] == "auth.mfa_setup_required"
-    assert (await client.post("/api/v1/me/mfa/totp", headers=h)).status_code == 200
+    # It reaches the setup, which then asks for a code to the account's own phone or email.
+    r = await client.post("/api/v1/me/mfa/totp", headers=h)
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "auth.mfa_setup_code_required"
 
 
 async def test_access_endpoints_and_cross_org_role_ids(client: httpx.AsyncClient) -> None:

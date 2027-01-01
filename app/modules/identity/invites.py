@@ -86,6 +86,7 @@ async def accept_invite(
             raise ValidationFailed("Choose a password", code="password.required")
         await set_password(session, account, password)
     account.status = "active"
+    account.invite_accepted_at = datetime.now(UTC)
     for identity in await _identities(session, account.id):
         identity.verified = True
     await session.flush()

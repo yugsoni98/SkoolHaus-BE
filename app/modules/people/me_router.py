@@ -167,7 +167,11 @@ async def _my_guardian(
         await db.execute(
             select(Guardian)
             .join(StudentGuardian, StudentGuardian.guardian_id == Guardian.id)
-            .where(Guardian.account_id == account_id, StudentGuardian.student_id == student_id)
+            .where(
+                Guardian.account_id == account_id,
+                StudentGuardian.student_id == student_id,
+                StudentGuardian.restriction.is_(None),
+            )
         )
     ).scalar_one_or_none()
 

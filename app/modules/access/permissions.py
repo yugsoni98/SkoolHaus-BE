@@ -10,7 +10,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.redis import get_redis
-from app.modules.access.models import Role, RoleAssignment, RolePermission
+from app.modules.access.models import Permission, Role, RoleAssignment, RolePermission
 from app.modules.identity.models import UserAccount
 
 CACHE_TTL = 3600
@@ -46,12 +46,17 @@ class Scope:
         return self.covers_school(school_id) or section_id in self.sections
 
     def contains(self, other: "Scope") -> bool:
-        """True when everything `other` reaches, this scope reaches too."""
+        """True when everything `other` reaches, this scope reaches too. A section is
+        reached when this scope teaches it too, or covers its whole school."""
         if self.org:
             return True
         if other.org:
             return False
-        return other.schools <= self.schools and (self.own or not other.own)
+        if not other.schools <= self.schools or (other.own and not self.own):
+            return False
+        if other.sections <= self.sections:
+            return True
+        return other.section_schools <= self.schools
 
 
 @dataclass(frozen=True)
@@ -107,7 +112,8 @@ def scope_from_assignment(scope_type: str, school_ids: Iterable[str]) -> Scope:
         return Scope(schools=frozenset(uuid.UUID(s) for s in school_ids))
     if scope_type == "self":
         return Scope(own=True)
-    # sections are filled in by compute() from the section resolver; children need B3.
+    # Sections are filled in by compute() from the section resolver, within the schools the
+    # assignment lists. Children scope isn't built yet, so it reaches nothing.
     return Scope()
 
 
@@ -119,6 +125,16 @@ def set_section_resolver(resolver: SectionResolver) -> None:
     """The academic module registers who teaches which (section, school) now."""
     global _section_resolver
     _section_resolver = resolver
+
+
+def section_scope(taught: list[tuple[uuid.UUID, uuid.UUID]], school_ids: Iterable[str]) -> Scope:
+    """The sections taught now, kept to the schools the assignment lists (none listed: every
+    school, which only an organisation-wide grantor may give)."""
+    allowed = {uuid.UUID(str(s)) for s in school_ids}
+    kept = [(s, sc) for s, sc in taught if not allowed or sc in allowed]
+    return Scope(
+        sections=frozenset(s for s, _ in kept), section_schools=frozenset(sc for _, sc in kept)
+    )
 
 
 def _key(org_id: uuid.UUID, account_id: uuid.UUID) -> str:
@@ -146,23 +162,27 @@ async def compute(session: AsyncSession, account_id: uuid.UUID) -> Effective:
     ).all()
     codes: dict[str, Scope] = {}
     templates: set[str] = set()
-    section_scope: Scope | None = None
+    taught: list[tuple[uuid.UUID, uuid.UUID]] = []
     if _section_resolver is not None and any(r[0] == "sections" for r in rows):
         taught = await _section_resolver(session, account_id)
-        section_scope = Scope(
-            sections=frozenset(s for s, _ in taught),
-            section_schools=frozenset(sc for _, sc in taught),
-        )
     for scope_type, school_ids, template_key, code in rows:
         if template_key:
             templates.add(template_key)
         if code is None:
             continue
         scope = scope_from_assignment(scope_type, school_ids or [])
-        if scope_type == "sections" and section_scope is not None:
-            scope = section_scope
+        if scope_type == "sections":
+            scope = section_scope(taught, school_ids or [])
         codes[code] = codes[code].merge(scope) if code in codes else scope
     return Effective(codes, frozenset(templates))
+
+
+async def without_sensitive(session: AsyncSession, eff: Effective) -> Effective:
+    """What a support session sees: the account's permissions less the sensitive ones
+    (full Aadhaar, health details, refunds, gateway keys and the like)."""
+    rows = await session.execute(select(Permission.code).where(Permission.sensitive.is_(True)))
+    drop = set(rows.scalars())
+    return Effective({c: s for c, s in eff.codes.items() if c not in drop}, eff.templates)
 
 
 async def effective(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> Effective:

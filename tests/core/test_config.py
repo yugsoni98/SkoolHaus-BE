@@ -24,6 +24,9 @@ def test_wildcard_cors_with_credentials_refused() -> None:
         Settings(cors_origins=["*"], cors_allow_credentials=True)
 
 
+KEYS = {"identity_encryption_key": "i" * 44, "totp_encryption_key": "t" * 44}
+
+
 def test_json_logs_forced_when_deployed() -> None:
     s = Settings(
         app_env="production",
@@ -32,8 +35,44 @@ def test_json_logs_forced_when_deployed() -> None:
         jwt_private_key_pem="pem",
         otp_sender="disabled",
         platform_ops_ip_allowlist=["203.0.113.0/24"],
+        **KEYS,
     )
     assert s.log_json is True
+
+
+@pytest.mark.parametrize(
+    ("keys", "message"),
+    [
+        ({}, "IDENTITY_ENCRYPTION_KEY must be set"),
+        ({**KEYS, "totp_encryption_key": ""}, "TOTP_ENCRYPTION_KEY must be set"),
+        ({**KEYS, "identity_encryption_key": "short"}, "IDENTITY_ENCRYPTION_KEY must be a real"),
+        ({**KEYS, "totp_encryption_key": "q" * 64}, "must not be the same as SECRET_KEY"),
+        ({**KEYS, "totp_encryption_key": "i" * 44}, "must differ"),
+    ],
+)
+def test_separate_encryption_keys_required_when_deployed(
+    keys: dict[str, str], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        Settings(
+            app_env="staging",
+            secret_key="q" * 64,
+            jwt_private_key_pem="pem",
+            otp_sender="disabled",
+            **keys,
+        )
+
+
+def test_older_keys_may_follow_the_newest() -> None:
+    s = Settings(
+        app_env="staging",
+        secret_key="q" * 64,
+        jwt_private_key_pem="pem",
+        otp_sender="disabled",
+        identity_encryption_key="n" * 44 + ", " + "q" * 64,
+        totp_encryption_key="t" * 44,
+    )
+    assert s.identity_encryption_key.startswith("n")
 
 
 def test_support_network_list_required_in_production() -> None:

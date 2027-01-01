@@ -24,10 +24,12 @@ from app.modules.people.schemas import GuardianIn, GuardianPatch, LinkIn, LinkPa
 
 
 def child_ids_stmt(account_id: uuid.UUID) -> Any:
+    """The children a guardian account reaches in the portal. A link with a restriction on
+    it (a court order, say) gives no portal access at all; staff still see the restriction."""
     return (
         select(StudentGuardian.student_id)
         .join(Guardian, Guardian.id == StudentGuardian.guardian_id)
-        .where(Guardian.account_id == account_id)
+        .where(Guardian.account_id == account_id, StudentGuardian.restriction.is_(None))
     )
 
 

@@ -8,16 +8,35 @@ import base64
 import hashlib
 import re
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 from app.core.config import get_settings
 
 
-def _fernet(purpose: str) -> Fernet:
+def key_list(setting: str) -> list[str]:
+    """A key setting: one key, or several separated by commas, newest first."""
+    return [k.strip() for k in setting.split(",") if k.strip()]
+
+
+def multi_fernet(purpose: str, setting: str) -> MultiFernet:
+    """Writes with the newest key and reads with any of them. Only local and test may fall
+    back to SECRET_KEY; settings refuse to start anywhere else without real keys."""
     s = get_settings()
-    material = s.identity_encryption_key or s.secret_key
-    key = base64.urlsafe_b64encode(hashlib.sha256(f"{purpose}:{material}".encode()).digest())
-    return Fernet(key)
+    materials = key_list(setting)
+    if not materials:
+        if s.is_deployed:
+            raise RuntimeError("encryption keys are missing")
+        materials = [s.secret_key]
+    return MultiFernet(
+        [
+            Fernet(base64.urlsafe_b64encode(hashlib.sha256(f"{purpose}:{m}".encode()).digest()))
+            for m in materials
+        ]
+    )
+
+
+def _fernet(purpose: str) -> MultiFernet:
+    return multi_fernet(purpose, get_settings().identity_encryption_key)
 
 
 def encrypt_field(value: str, purpose: str = "identity") -> str:
@@ -27,6 +46,14 @@ def encrypt_field(value: str, purpose: str = "identity") -> str:
 def decrypt_field(token: str, purpose: str = "identity") -> str:
     try:
         return _fernet(purpose).decrypt(token.encode()).decode()
+    except InvalidToken as exc:
+        raise ValueError("cannot decrypt field") from exc
+
+
+def reencrypt_field(token: str, purpose: str = "identity") -> str:
+    """The same value under the newest key, for moving stored data off an old key."""
+    try:
+        return _fernet(purpose).rotate(token.encode()).decode()
     except InvalidToken as exc:
         raise ValueError("cannot decrypt field") from exc
 

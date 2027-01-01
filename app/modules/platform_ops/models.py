@@ -19,6 +19,8 @@ class PlatformOperator(IdMixin, TimestampMixin, Base):
     totp_secret: Mapped[str] = mapped_column(String(300))  # encrypted with the app key
     last_totp_step: Mapped[int | None] = mapped_column(BigInteger, default=None)
     status: Mapped[str] = mapped_column(String(16), default="active")
+    # support: read-only support sessions; admin: may also open one with write access.
+    role: Mapped[str] = mapped_column(String(16), default="support")
     last_sign_in_at: Mapped[datetime | None] = mapped_column(default=None)
 
 

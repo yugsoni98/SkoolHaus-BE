@@ -3,7 +3,7 @@
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -93,6 +93,44 @@ def _check_can_grant_codes(grantor: Grantor, codes: set[str]) -> None:
         raise Forbidden("You can only give permissions you hold", details={"missing": missing})
 
 
+def _check_scope_per_code(grantor: Grantor, codes: set[str], wanted: Scope) -> None:
+    """Each code only as far as the grantor holds it: holding a code for school A doesn't
+    let anyone give it for school B or the whole organisation."""
+    if grantor.system:
+        return
+    wider = sorted(c for c in codes if not grantor.perms.scope(c).contains(wanted))
+    if wider:
+        raise Forbidden(
+            "That scope is wider than your own",
+            code="access.scope_too_wide",
+            details={"codes": wider},
+        )
+
+
+def _check_role_editor(grantor: Grantor, codes: set[str]) -> None:
+    """Roles are shared by every school in the organisation, so only someone who manages
+    roles, and holds the codes being changed, organisation-wide may create or edit them."""
+    grantor.need("access.role.manage")
+    if grantor.system:
+        return
+    if not grantor.perms.scope("access.role.manage").org:
+        raise Forbidden(
+            "Roles are shared by every school. Ask an organisation-wide admin to change them.",
+            code="access.role_org_only",
+        )
+    _check_can_grant_codes(grantor, codes)
+    _check_scope_per_code(grantor, codes, Scope(org=True))
+
+
+async def _sensitive(session: AsyncSession, codes: set[str]) -> list[str]:
+    if not codes:
+        return []
+    rows = await session.execute(
+        select(Permission.code).where(Permission.code.in_(codes), Permission.sensitive.is_(True))
+    )
+    return sorted(rows.scalars())
+
+
 async def seed_templates(
     session: AsyncSession, org_id: uuid.UUID, only: set[str] | None = None
 ) -> dict[str, Role]:
@@ -131,7 +169,9 @@ async def create_role(
     unknown = codes - await _known_codes(session)
     if unknown:
         raise ValidationFailed("Unknown permission", details={"unknown": sorted(unknown)})
-    _check_can_grant_codes(grantor, codes)
+    _check_role_editor(grantor, codes)
+    # A role with a sensitive permission (refunds, Aadhaar, gateway keys...) always needs MFA.
+    mfa_required = mfa_required or bool(await _sensitive(session, codes))
     role = Role(
         id=uuid7(),
         org_id=grantor.org_id,
@@ -178,27 +218,35 @@ async def update_role(
     name: dict[str, str] | None,
     codes: set[str] | None,
 ) -> Role:
-    grantor.need("access.role.manage")
+    _check_role_editor(grantor, set())
     role = await _get_role(session, role_id)
     if role.system:
         raise Forbidden("This role can't be changed", code="access.role_system")
     diff: dict[str, object] = {}
+    holders = await _holders(session, role.id)
     if codes is not None:
         unknown = codes - await _known_codes(session)
         if unknown:
             raise ValidationFailed("Unknown permission", details={"unknown": sorted(unknown)})
         current = await _role_codes(session, role.id)
-        _check_can_grant_codes(grantor, (codes - current) | (current - codes))
+        _check_role_editor(grantor, (codes - current) | (current - codes))
         diff["codes"] = {"added": sorted(codes - current), "removed": sorted(current - codes)}
         await session.execute(delete(RolePermission).where(RolePermission.role_id == role.id))
         for code in codes:
             session.add(RolePermission(role_id=role.id, code=code, org_id=role.org_id))
+        if not role.mfa_required and await _sensitive(session, codes):
+            role.mfa_required = True
+            diff["mfa_required"] = {"before": False, "after": True}
+            if holders:
+                await session.execute(
+                    update(UserAccount).where(UserAccount.id.in_(holders)).values(mfa_required=True)
+                )
     if name is not None:
         diff["name"] = {"before": role.name, "after": name}
         role.name = name
     role.updated_by = grantor.account_id
     await session.flush()
-    await perms.invalidate(session, role.org_id, await _holders(session, role.id))
+    await perms.invalidate(session, role.org_id, holders)
     await emit(session, "access.role.changed", {"role_id": str(role.id)})
     await _audit(session, grantor, "access.role.changed", "role", role.id, diff)
     return role
@@ -211,19 +259,34 @@ async def delete_role(session: AsyncSession, grantor: Grantor, role_id: uuid.UUI
         raise Forbidden("This role can't be deleted", code="access.role_system")
     if await _holders(session, role.id):
         raise Conflict("Remove this role from everyone first", code="access.role_in_use")
-    _check_can_grant_codes(grantor, await _role_codes(session, role.id))
+    _check_role_editor(grantor, await _role_codes(session, role.id))
     await session.delete(role)
     await session.flush()
     await emit(session, "access.role.deleted", {"role_id": str(role_id)})
     await _audit(session, grantor, "access.role.deleted", "role", role_id, {"name": role.name})
 
 
+def _reach(scope_type: str, school_ids: list[str]) -> Scope:
+    """How far an assignment reaches, for checking it against the grantor's own scope. A
+    sections assignment reaches every section taught in its listed schools, and with no
+    schools listed, every section the person teaches anywhere."""
+    if scope_type == "sections":
+        if not school_ids:
+            return Scope(org=True)
+        return Scope(schools=frozenset(uuid.UUID(str(s)) for s in school_ids))
+    return perms.scope_from_assignment(scope_type, school_ids)
+
+
 def _requested_scope(scope_type: str, school_ids: list[uuid.UUID]) -> Scope:
     if scope_type not in SCOPE_TYPES:
         raise ValidationFailed("Unknown scope", code="access.scope_invalid")
+    if scope_type == "children":
+        raise ValidationFailed(
+            "The children scope isn't available yet", code="access.scope_not_available"
+        )
     if scope_type == "schools" and not school_ids:
         raise ValidationFailed("List at least one school", code="access.scope_invalid")
-    return perms.scope_from_assignment(scope_type, [str(s) for s in school_ids])
+    return _reach(scope_type, [str(s) for s in school_ids])
 
 
 async def assign(
@@ -243,9 +306,11 @@ async def assign(
     if not grantor.system:
         if role.template_key == OWNER and OWNER not in grantor.perms.templates:
             raise Forbidden("Only an owner can make someone an owner", code="access.owner_only")
-        _check_can_grant_codes(grantor, await _role_codes(session, role.id))
         if not grantor.perms.scope("access.assignment.manage").contains(wanted):
             raise Forbidden("That scope is wider than your own", code="access.scope_too_wide")
+        role_codes = await _role_codes(session, role.id)
+        _check_can_grant_codes(grantor, role_codes)
+        _check_scope_per_code(grantor, role_codes, wanted)
     row = RoleAssignment(
         id=uuid7(),
         org_id=role.org_id,
@@ -287,10 +352,12 @@ async def unassign(session: AsyncSession, grantor: Grantor, assignment_id: uuid.
     if not grantor.system:
         if role.template_key == OWNER and OWNER not in grantor.perms.templates:
             raise Forbidden("Only an owner can remove an owner", code="access.owner_only")
-        _check_can_grant_codes(grantor, await _role_codes(session, role.id))
-        current = perms.scope_from_assignment(row.scope_type, row.school_ids)
+        current = _reach(row.scope_type, row.school_ids)
         if not grantor.perms.scope("access.assignment.manage").contains(current):
             raise Forbidden("That scope is wider than your own", code="access.scope_too_wide")
+        role_codes = await _role_codes(session, role.id)
+        _check_can_grant_codes(grantor, role_codes)
+        _check_scope_per_code(grantor, role_codes, current)
     if role.template_key == OWNER:
         owners = (
             await session.execute(
@@ -317,6 +384,37 @@ async def unassign(session: AsyncSession, grantor: Grantor, assignment_id: uuid.
             "template": role.template_key,
         },
     )
+
+
+async def check_owner_target(
+    session: AsyncSession, actor_perms: Effective, target_id: uuid.UUID
+) -> Effective:
+    """No one but an organisation owner may lock, disable or end an owner's account."""
+    target = await perms.compute(session, target_id)
+    if OWNER in target.templates and OWNER not in actor_perms.templates:
+        raise Forbidden("Only an owner can change an owner's account", code="access.owner_only")
+    return target
+
+
+async def check_can_act_on(
+    session: AsyncSession, actor_perms: Effective, target_id: uuid.UUID
+) -> None:
+    """Locking or disabling someone needs everything they hold, as far as they hold it, so
+    a lower role can't lock out a higher one. Codes someone holds only over their own
+    records (a parent's, a pupil's) give no power over others and don't count."""
+    target = await check_owner_target(session, actor_perms, target_id)
+    wider = sorted(
+        code
+        for code, scope in target.codes.items()
+        if (scope.org or scope.schools or scope.sections)
+        and not (actor_perms.has(code) and actor_perms.scope(code).contains(scope))
+    )
+    if wider:
+        raise Forbidden(
+            "This person holds access you don't have, so you can't change their account",
+            code="access.target_outranks",
+            details={"codes": wider},
+        )
 
 
 async def upgrade_templates(session: AsyncSession) -> int:

@@ -103,6 +103,8 @@ async def seed() -> None:
 async def set_password(identifier: str, password: str) -> int:
     """Local testing only: give a staff account a password and make it active, so it can
     sign in without the invite code. Refused when APP_ENV is production."""
+    from datetime import UTC, datetime
+
     from app.core.db.tenant import apply_tenant
     from app.modules.identity.invites import _identities
     from app.modules.identity.invites import set_password as store
@@ -130,6 +132,9 @@ async def set_password(identifier: str, password: str) -> int:
                 continue
             await store(s, account, password)
             account.status = "active"
+            # As if the invite was just accepted: the authenticator can be set up in the next
+            # 30 minutes without a code to the phone (which the fake sender only prints).
+            account.invite_accepted_at = datetime.now(UTC)
             for i in await _identities(s, account.id):
                 i.verified = True
             changed += 1
@@ -137,7 +142,7 @@ async def set_password(identifier: str, password: str) -> int:
     return 0 if changed else 1
 
 
-async def create_operator(email: str, name: str) -> None:
+async def create_operator(email: str, name: str, role: str = "support") -> None:
     import getpass
 
     from app.modules.identity.totp import provisioning_uri
@@ -147,8 +152,8 @@ async def create_operator(email: str, name: str) -> None:
     if password != getpass.getpass("Type it again: "):
         raise SystemExit("The two passwords differ")
     async with unit_of_work() as s:
-        op, secret = await make(s, email, name, password)
-    print(f"operator {op.id} created")
+        op, secret = await make(s, email, name, password, role)
+    print(f"{role} operator {op.id} created")
     print("Add this to the operator's authenticator app now; it is not shown again:")
     print(provisioning_uri(secret, op.email))
 
@@ -184,6 +189,12 @@ def main() -> None:
     o = sub.add_parser("create-operator", help="add a SkoolHaus support operator")
     o.add_argument("--email", required=True)
     o.add_argument("--name", required=True)
+    o.add_argument(
+        "--role",
+        choices=("support", "admin"),
+        default="support",
+        help="support: read-only support sessions; admin: may also ask for write access",
+    )
     pw = sub.add_parser(
         "set-password", help="local testing: set a staff account's password and activate it"
     )
@@ -207,7 +218,7 @@ def main() -> None:
     elif args.cmd == "enable-module":
         asyncio.run(enable(args.org, args.school, args.module))
     elif args.cmd == "create-operator":
-        asyncio.run(create_operator(args.email, args.name))
+        asyncio.run(create_operator(args.email, args.name, args.role))
     elif args.cmd == "set-password":
         import getpass
         import sys
