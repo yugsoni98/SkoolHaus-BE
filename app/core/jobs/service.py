@@ -75,13 +75,20 @@ async def enqueue(
 
 
 def out(job: Job, file_url: str | None = None) -> dict[str, Any]:
+    # A failed job keeps its error's details (such as which sections aren't ready) where
+    # a done job keeps its result, so the screen can say what to fix as the route would.
+    failed = job.status == "failed"
+    error = None
+    if job.error:
+        details = (job.result or {}).get("error_details") if failed else None
+        error = {"code": job.error_code, "message": job.error, "details": details or {}}
     return {
         "id": str(job.id),
         "kind": job.kind,
         "status": job.status,
         "progress": job.progress,
-        "result": job.result,
-        "error": {"code": job.error_code, "message": job.error} if job.error else None,
+        "result": None if failed else job.result,
+        "error": error,
         "file_url": file_url,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "started_at": job.started_at.isoformat() if job.started_at else None,
@@ -140,6 +147,9 @@ async def run_job(session: AsyncSession, payload: dict[str, Any]) -> None:
         )
     except AppError as exc:
         values.update(status="failed", error=exc.message[:500], error_code=exc.code)
+        if exc.details:
+            details = json.loads(json.dumps(exc.details, default=str))
+            values["result"] = {"error_details": details}
     except Exception as exc:
         log.error("job_failed", kind=job.kind, job_id=str(job.id), exc_info=exc)
         report_exception(exc)
