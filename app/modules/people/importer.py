@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.http.errors import ValidationFailed
 from app.modules.academic.models import AcademicYear, SchoolClass, Section
 from app.modules.academic.years import require_open
@@ -190,7 +191,7 @@ async def check(
     good, errors = [], []
     seen_numbers: set[str] = set()
     seen_people: set[tuple[str, str, date]] = set()
-    today = date.today()
+    today = school_today()
     for line, raw in enumerate(reader, start=2):
         if line - 1 > MAX_ROWS:
             raise ValidationFailed(
@@ -436,7 +437,7 @@ async def _update(
     ).scalar_one_or_none()
     enrolled = student.status == "enrolled"
     if r["leaves"]:
-        await leaving.leave(db, student, date.today(), LEFT_REASON, "left", actor_id)
+        await leaving.leave(db, student, school_today(), LEFT_REASON, "left", actor_id)
     elif place is not None:
         moved = enrolled and place.section_id != r["section_id"]
         patch = EnrolmentPatch(
@@ -454,7 +455,7 @@ async def _update(
                 section_id=r["section_id"],
                 roll_number=r["roll_number"],
                 rte=bool(r["rte"]),
-                joined_on=max(year.start_date, min(date.today(), year.end_date)),
+                joined_on=max(year.start_date, min(school_today(), year.end_date)),
                 previous_status="same_school",
             ),
             actor_id,

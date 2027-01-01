@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.db.ids import uuid7
 from app.core.events.outbox import emit
 from app.core.files.sequences import format_number, next_number
@@ -208,7 +209,7 @@ async def _tc_fields(db: AsyncSession, student: Student, body: TcIn) -> dict[str
         "days_attended": last_e.days_attended if last_e else None,
         "games_and_activities": body.games_and_activities,
         "conduct": body.conduct,
-        "applied_on": (body.applied_on or date.today()).isoformat(),
+        "applied_on": (body.applied_on or school_today()).isoformat(),
         "left_on": student.left_on.isoformat() if student.left_on else None,
         "reason_for_leaving": body.reason_for_leaving or student.leaving_reason,
         "remarks": body.remarks,
@@ -277,7 +278,7 @@ async def issue_tc(
         )
     school = await db.get(School, student.school_id)
     assert school is not None
-    today = date.today()
+    today = school_today()
     seq = await next_number(db, student.org_id, student.school_id, "tc", today.year)
     serial = format_number(settings.tc_serial_pattern, short=school.code, year=today.year, seq=seq)
     row = TransferCertificate(
@@ -341,7 +342,7 @@ async def duplicate(
         student_id=tc.student_id,
         serial_number=tc.serial_number,
         copy=n + 1,
-        issued_on=date.today(),
+        issued_on=school_today(),
         fields=tc.fields,
         dues_cleared_by=tc.dues_cleared_by,
         created_by=actor_id,
@@ -456,7 +457,7 @@ async def promote(
             "Roll the year over first, so classes in the new year exist",
             code="people.promote_no_map",
         )
-    today = date.today()
+    today = school_today()
     runs_from = last_month_starts(year)
     early = today < runs_from and year.status != "closed"
     if early and not dry_run and not choices.early_reason:

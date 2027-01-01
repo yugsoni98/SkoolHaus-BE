@@ -8,6 +8,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.crypto import clean_aadhaar, decrypt_field, encrypt_field, mask_aadhaar
 from app.core.db.ids import uuid7
 from app.core.events.outbox import emit
@@ -147,7 +148,7 @@ async def enrol(
     assert year is not None
     assert cls is not None
     require_open(year)
-    joined = body.joined_on or max(date.today(), year.start_date)
+    joined = body.joined_on or max(school_today(), year.start_date)
     if not year.start_date <= joined <= year.end_date:
         raise ValidationFailed(
             "The joining date must fall inside the year", code="people.enrolment_dates"
@@ -223,9 +224,9 @@ async def create(
     new_to_school: bool = True,
 ) -> tuple[Student, Enrolment | None]:
     school = await _school(db, body.school_id)
-    if body.birth_date >= date.today():
+    if body.birth_date >= school_today():
         raise ValidationFailed("The date of birth must be in the past", code="people.birth_date")
-    on = body.admission_date or date.today()
+    on = body.admission_date or school_today()
     person = Person(
         id=uuid7(),
         org_id=school.org_id,
@@ -457,7 +458,7 @@ async def change_enrolment(
         ).scalar_one()
         if count >= target.hard_limit:
             raise Conflict(f"Section {target.name} is full", code="people.section_full")
-        on = body.move_on or date.today()
+        on = body.move_on or school_today()
         moves = [h for h in row.section_history if "to" in h and "on" in h]
         last = date.fromisoformat(str(moves[-1]["on"])) if moves else row.joined_on
         if on < last or on < year.start_date or on > year.end_date:

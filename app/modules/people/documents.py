@@ -1,12 +1,12 @@
 """Documents for students, guardians, staff and applications, and consent records."""
 
 import uuid
-from datetime import date
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.db.ids import uuid7
 from app.core.files import storage
 from app.core.http.errors import NotFound, ValidationFailed
@@ -81,7 +81,7 @@ async def decide(
     if status == "rejected" and not note:
         raise ValidationFailed("Say why the document was rejected", code="people.document_reason")
     row.status, row.note = status, note
-    row.verified_by, row.verified_at = actor_id, date.today()
+    row.verified_by, row.verified_at = actor_id, school_today()
     await db.flush()
     await audit(
         db,

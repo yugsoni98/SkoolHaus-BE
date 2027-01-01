@@ -8,6 +8,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.db.ids import uuid7
 from app.core.events.outbox import emit
 from app.core.http.errors import Conflict, NotFound, ValidationFailed
@@ -82,7 +83,7 @@ async def create_year(
     board = board or await school_board(db, school_id)
     preset = preset_for(board)
     if start is None:
-        today = date.today()
+        today = school_today()
         y = today.year if (today.month, today.day) < preset.start else today.year + 1
         start = date(y, *preset.start)
     if end is None:

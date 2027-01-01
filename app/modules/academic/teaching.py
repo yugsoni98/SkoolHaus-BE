@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.db.ids import uuid7
 from app.core.events.outbox import emit
 from app.core.http.errors import NotFound, ValidationFailed
@@ -26,7 +27,7 @@ KINDS = ("class_teacher", "subject_teacher", "co_teacher")
 
 
 def _today() -> date:
-    return date.today()
+    return school_today()
 
 
 def _current(today: date) -> Any:

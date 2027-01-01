@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.db.ids import uuid7
 from app.core.files import storage
 from app.core.http.errors import Conflict, ValidationFailed
@@ -45,7 +46,7 @@ def request_out(r: DataRequest, name: str | None = None) -> dict[str, Any]:
         "detail": r.detail,
         "status": r.status,
         "due_on": r.due_on.isoformat(),
-        "overdue": r.status == "open" and r.due_on < date.today(),
+        "overdue": r.status == "open" and r.due_on < school_today(),
         "response": r.response,
         "decided_at": r.decided_at.isoformat() if r.decided_at else None,
         "has_copy": r.copy_file_id is not None,
@@ -87,7 +88,7 @@ async def ask(
         account_id=account_id,
         kind=kind,
         detail=(detail or "").strip() or None,
-        due_on=date.today() + timedelta(days=days),
+        due_on=school_today() + timedelta(days=days),
         created_by=account_id,
     )
     db.add(r)

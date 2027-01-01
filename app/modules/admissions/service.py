@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.db.ids import uuid7
 from app.core.events.outbox import emit
 from app.core.files.sequences import next_number
@@ -375,7 +376,7 @@ async def move(
             f"{to.replace('_', ' ')}",
             code="admissions.bad_move",
         )
-    today = date.today()
+    today = school_today()
     if to == "needs_fixing":
         if not note:
             raise ValidationFailed("Say what needs fixing", code="admissions.defect_note")

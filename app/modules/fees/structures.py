@@ -9,6 +9,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.db.ids import uuid7
 from app.core.http.errors import Conflict, NotFound, ValidationFailed
 from app.modules.academic.models import AcademicYear
@@ -216,7 +217,7 @@ async def approve(
             code="fees.structure_overlap",
         )
     row.status, row.approval_reference = "approved", reference
-    row.approved_on, row.approved_by = on or date.today(), actor_id
+    row.approved_on, row.approved_by = on or school_today(), actor_id
     await db.flush()
     await audit(
         db,

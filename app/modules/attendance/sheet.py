@@ -14,6 +14,7 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.db.ids import uuid7
 from app.core.events.outbox import emit
 from app.core.http.errors import Conflict, Forbidden, NotFound, ValidationFailed
@@ -37,7 +38,7 @@ IST = ZoneInfo("Asia/Kolkata")
 
 def today() -> date:
     """Schools keep Indian time."""
-    return datetime.now(IST).date()
+    return school_today()
 
 
 @dataclass(frozen=True)

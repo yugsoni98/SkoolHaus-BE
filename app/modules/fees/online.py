@@ -4,13 +4,14 @@ from what the browser says after checkout."""
 
 import json
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.config import get_settings
 from app.core.crypto import decrypt_field, encrypt_field
 from app.core.db.ids import uuid7
@@ -228,7 +229,7 @@ async def _issue(
             school_id=order.school_id if order else acc.school_id,
             kind=kind,
             ref=str(detail.get("payment") or detail.get("refund") or "")[:80],
-            on_date=date.today(),
+            on_date=school_today(),
             gateway_order_id=order.id if order else None,
             payment_id=payment.id if payment else None,
             detail=detail,
@@ -438,7 +439,7 @@ async def refund(
         db,
         pay.org_id,
         pay.school_id,
-        date.today(),
+        school_today(),
         f"Refund on {pay.receipt_number}",
         "refund",
         row.id,

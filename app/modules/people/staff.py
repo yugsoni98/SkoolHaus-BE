@@ -10,6 +10,7 @@ from sqlalchemy import or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.clock import school_today
 from app.core.db.ids import uuid7
 from app.core.files.sequences import format_number, next_number
 from app.core.http.errors import Conflict, NotFound, ValidationFailed
@@ -152,7 +153,7 @@ async def safety_list(db: AsyncSession, school_ids: set[uuid.UUID] | None) -> li
     stmt = select(StaffProfile).where(StaffProfile.status != "left")
     if school_ids is not None:
         stmt = stmt.where(StaffProfile.main_school_id.in_(school_ids))
-    today = date.today()
+    today = school_today()
     out = []
     for row in (await db.execute(stmt.order_by(StaffProfile.employee_code))).scalars():
         cs = await checks(db, row.id)
@@ -175,7 +176,7 @@ async def leave(
     if on < row.joined_on:
         raise ValidationFailed("They can't leave before they joined", code="people.leave_dates")
     row.left_on, row.leaving_reason = on, reason
-    row.status = "left" if on <= date.today() else "leaving"
+    row.status = "left" if on <= school_today() else "leaving"
     ended = await db.execute(
         select(TeachingAssignment).where(
             TeachingAssignment.account_id == row.account_id,
@@ -224,7 +225,7 @@ async def end_leavers(sessions: async_sessionmaker[AsyncSession]) -> int:
                 (
                     await db.execute(
                         select(StaffProfile).where(
-                            StaffProfile.status == "leaving", StaffProfile.left_on <= date.today()
+                            StaffProfile.status == "leaving", StaffProfile.left_on <= school_today()
                         )
                     )
                 )

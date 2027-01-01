@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.db.ids import uuid7
 from app.core.events.outbox import emit
 from app.core.files.sequences import format_number, next_number
@@ -166,7 +167,7 @@ async def collect(
         raise ValidationFailed(
             "Give the cheque number or transaction reference", code="fees.reference"
         )
-    received = on or date.today()
+    received = on or school_today()
     pay = Payment(
         id=uuid7(),
         org_id=student.org_id,
@@ -249,7 +250,7 @@ async def bounce(db: AsyncSession, pay: Payment, actor_id: uuid.UUID | None) -> 
             db,
             pay.org_id,
             pay.school_id,
-            date.today(),
+            school_today(),
             f"Bounced cheque {pay.receipt_number}",
             "bounce",
             pay.id,
@@ -435,7 +436,7 @@ async def release(db: AsyncSession, inv: Invoice, amount: int, actor_id: uuid.UU
                 db,
                 inv.org_id,
                 inv.school_id,
-                date.today(),
+                school_today(),
                 f"Credit from {inv.number} back to receipt {pay.receipt_number}",
                 "credit_move",
                 pay.id,
@@ -486,7 +487,7 @@ async def _do_cancel(db: AsyncSession, pay: Payment, actor_id: uuid.UUID | None)
         db,
         pay.org_id,
         pay.school_id,
-        date.today(),
+        school_today(),
         f"Cancelled receipt {pay.receipt_number}",
         "receipt_cancel",
         pay.id,

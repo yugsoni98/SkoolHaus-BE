@@ -2,13 +2,13 @@
 other than the person who asked. Students on an RTE seat get the RTE waiver without asking."""
 
 import uuid
-from datetime import date
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.db.ids import uuid7
 from app.core.http.errors import Conflict, Forbidden, NotFound
 from app.modules.audit.writer import audit
@@ -283,7 +283,7 @@ async def apply_to_open(
             db,
             inv.org_id,
             inv.school_id,
-            date.today(),
+            school_today(),
             f"Concession {c.code} on {inv.number}",
             "concession",
             inv.id,

@@ -3,7 +3,6 @@ first, requests are rate limited by address and phone, and nothing is stored bey
 until the code passes."""
 
 import uuid
-from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -11,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import ratelimit
+from app.core.clock import school_today
 from app.core.db.session import unit_of_work
 from app.core.db.tenant import TenantContext, apply_tenant, tenant_scope
 from app.core.http.errors import NotFound, ValidationFailed
@@ -48,7 +48,7 @@ async def open_cycles(
     await ratelimit.hit(f"rl:apply_ip:{_ip(request)}", 120, 600)
     async with unit_of_work() as db:
         await _open_school(db, org_id, school_id)
-        today = date.today()
+        today = school_today()
         rows = (
             (
                 await db.execute(
@@ -117,7 +117,9 @@ async def _submit(
             raise ValidationFailed("The code is wrong or has expired", code="auth.code_invalid")
         await _open_school(db, org_id, school_id)
         cycle = await service.get_cycle(db, body.cycle_id)
-        if cycle.school_id != school_id or not (cycle.opens_on <= date.today() <= cycle.closes_on):
+        if cycle.school_id != school_id or not (
+            cycle.opens_on <= school_today() <= cycle.closes_on
+        ):
             raise NotFound(code="record.not_found")
         registry: ModuleRegistry = request.app.state.registry
         s: AdmissionsSettings = await settings_store.read(

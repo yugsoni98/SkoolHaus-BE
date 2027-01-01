@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import school_today
 from app.core.db.ids import uuid7
 from app.core.files.sequences import format_number, next_number
 from app.core.http.errors import Conflict, NotFound, ValidationFailed
@@ -108,7 +109,7 @@ async def _new_invoice(
             settings.invoice_pattern, short=school.code, year=year.start_date.year, seq=seq
         ),
         label=label,
-        issued_on=date.today(),
+        issued_on=school_today(),
         due_on=due_on,
         gross=gross,
         concession=off,
@@ -141,7 +142,7 @@ async def _new_invoice(
         db,
         year.org_id,
         year.school_id,
-        date.today(),
+        school_today(),
         f"Invoice {inv.number}",
         "invoice",
         inv.id,
@@ -459,7 +460,7 @@ async def void(
         db,
         inv.org_id,
         inv.school_id,
-        date.today(),
+        school_today(),
         f"Void {inv.number}",
         "invoice_void",
         inv.id,

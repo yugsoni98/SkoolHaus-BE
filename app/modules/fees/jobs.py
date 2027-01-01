@@ -4,7 +4,7 @@ touching the others, and no single run has to fit every school into one time lim
 
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -48,7 +48,9 @@ async def schools_for(sessions: Sessions, job: str) -> list[tuple[uuid.UUID, uui
 
 
 def india_today() -> date:
-    return datetime.now(IST).date()
+    from app.core.clock import school_today
+
+    return school_today()
 
 
 def _work(job: str, registry: Any, today: date) -> SchoolWork:

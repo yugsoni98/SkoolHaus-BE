@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import Select, func, select
 
+from app.core.clock import school_today
 from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound, ValidationFailed
 from app.core.http.pagination import page_from_rows, paginate
@@ -286,7 +287,7 @@ async def generate(
         raise NotFound(code="record.not_found")
     _school(actor, I_G, year.school_id)
     s = await fees_settings(request, db, actor, year.school_id)
-    until = up_to or date.today() + timedelta(days=30)
+    until = up_to or school_today() + timedelta(days=30)
     if background:
         job = await jobs.enqueue(
             db,
@@ -323,7 +324,9 @@ async def list_invoices(
     if status:
         stmt = stmt.where(Invoice.status == status)
     if overdue:
-        stmt = stmt.where(Invoice.status.in_(("open", "part_paid")), Invoice.due_on < date.today())
+        stmt = stmt.where(
+            Invoice.status.in_(("open", "part_paid")), Invoice.due_on < school_today()
+        )
     if student_id:
         stmt = stmt.where(Invoice.student_id == student_id)
     rows, nxt = await _page(db, stmt, Invoice.id, cursor, limit)
@@ -475,7 +478,7 @@ async def run_late_fees(
 ) -> dict[str, Any]:
     not_during_support(actor)
     _school(actor, I_G, school_id)
-    day = on or date.today()
+    day = on or school_today()
     n = await invoices.apply_late_fees(db, school_id, day)
     await audit(
         db,
@@ -518,7 +521,7 @@ async def collect_payment(
     """Money taken at the counter. Cash, UPI and card count at once; a cheque waits to clear."""
     not_during_support(actor)
     student = await visibility.get_visible(db, actor, P_C, body.student_id)
-    if body.received_on and body.received_on > date.today():
+    if body.received_on and body.received_on > school_today():
         raise ValidationFailed("A payment can't be dated in the future", code="fees.future_date")
     s = await fees_settings(request, db, actor, student.school_id)
     pay = await payments.collect(
@@ -992,7 +995,7 @@ async def report_day_book(
     school_id: uuid.UUID, actor: CurrentActor, db: TenantDB, on: date | None = None
 ) -> Response:
     _school(actor, R_R, school_id)
-    day = on or date.today()
+    day = on or school_today()
     body, summary = await reports.day_book(db, school_id, day)
     await audit_download(
         db, "fees.day_book", fmt="csv", school_id=school_id, details=summary, on=day
@@ -1029,7 +1032,7 @@ async def report_defaulters(
     min_days: int = 0,
 ) -> Response:
     _school(actor, R_R, school_id)
-    day = as_of or date.today()
+    day = as_of or school_today()
     with_phone = actor.has("people.guardian.read")
     body, summary = await reports.defaulters(db, school_id, day, max(min_days, 0), with_phone)
     await audit_download(
