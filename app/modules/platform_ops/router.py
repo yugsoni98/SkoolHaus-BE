@@ -13,7 +13,7 @@ from app.core.db.session import unit_of_work
 from app.core.http.errors import NotAuthenticated
 from app.modules.identity.http import client_info
 from app.modules.identity.sessions import is_revoked
-from app.modules.platform_ops import console, service
+from app.modules.platform_ops import console, failed_jobs, service
 from app.modules.platform_ops.models import PlatformOperator
 
 router = APIRouter()
@@ -262,3 +262,45 @@ async def activity(
     async with unit_of_work() as db:
         await _operator(db, claims)
         return {"items": await console.events(db, org_id, limit)}
+
+
+# Failed background jobs ------------------------------------------------------------------
+
+
+@router.get("/failed-jobs")
+async def failed_jobs_list(
+    claims: Operator, state: Literal["open", "retried", "dismissed", "all"] = "open"
+) -> dict[str, Any]:
+    async with unit_of_work() as db:
+        op = await _operator(db, claims)
+        out = await failed_jobs.list_failed(db, state)
+        await console.record(
+            db, op, "platform.failed_jobs.viewed", details={"state": state}, in_org_log=False
+        )
+        return out
+
+
+class FailedJobRetryIn(BaseModel):
+    note: str | None = Field(default=None, max_length=500)
+
+
+class FailedJobDismissIn(BaseModel):
+    note: str = Field(min_length=5, max_length=500)
+
+
+@router.post("/failed-jobs/{dl_id}/retry")
+async def failed_job_retry(
+    dl_id: uuid.UUID, body: FailedJobRetryIn, claims: Operator
+) -> dict[str, Any]:
+    async with unit_of_work() as db:
+        op = await _operator(db, claims)
+        return await failed_jobs.retry(db, op, dl_id, (body.note or "").strip() or None)
+
+
+@router.post("/failed-jobs/{dl_id}/dismiss")
+async def failed_job_dismiss(
+    dl_id: uuid.UUID, body: FailedJobDismissIn, claims: Operator
+) -> dict[str, Any]:
+    async with unit_of_work() as db:
+        op = await _operator(db, claims)
+        return await failed_jobs.dismiss(db, op, dl_id, body.note.strip())

@@ -59,3 +59,6 @@ class DeadLetter(IdMixin, Base):
     error: Mapped[str] = mapped_column(Text)
     failed_at: Mapped[datetime] = mapped_column(server_default=func.now())
     replayed_at: Mapped[datetime | None] = mapped_column(default=None)
+    dismissed_at: Mapped[datetime | None] = mapped_column(default=None)
+    handled_by: Mapped[uuid.UUID | None] = mapped_column(default=None)  # an operator
+    note: Mapped[str | None] = mapped_column(String(500), default=None)

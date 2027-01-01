@@ -59,16 +59,29 @@ services:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
 
+  # Workers can be scaled (docker compose up --scale worker=3); each takes jobs from the
+  # queues. The clock that starts the nightly and timed jobs is the beat service below.
   worker:
     image: skoolhaus-api:local
     environment: *api-env
-    command: ["celery", "-A", "app.core.workers.celery_app:celery_app", "worker", "-B",
-              "-Q", "default,messages,documents,finance", "-l", "info",
-              "-s", "/srv/data/celerybeat-schedule"]
+    command: ["celery", "-A", "app.core.workers.celery_app:celery_app", "worker",
+              "-Q", "default,messages,documents,finance", "-l", "info"]
     volumes: ["appdata:/srv/data"]
     healthcheck: { disable: true }
     depends_on:
       api: { condition: service_started }
+
+  # Exactly one beat, never scaled: two would start fee reminders and late fees twice.
+  beat:
+    image: skoolhaus-api:local
+    environment: *api-env
+    command: ["celery", "-A", "app.core.workers.celery_app:celery_app", "beat", "-l", "info",
+              "-s", "/srv/data/beat/celerybeat-schedule"]
+    volumes: ["beatdata:/srv/data/beat"]
+    healthcheck: { disable: true }
+    deploy: { replicas: 1 }
+    depends_on:
+      redis: { condition: service_healthy }
 
   web:
     build: { context: "${WEB_DIR:-../classHive_react}" }
@@ -88,3 +101,4 @@ networks:
 volumes:
   pgdata:
   appdata:
+  beatdata:
