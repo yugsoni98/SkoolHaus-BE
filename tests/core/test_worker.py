@@ -88,3 +88,17 @@ def test_exhausted_retries_write_dead_letter(monkeypatch: pytest.MonkeyPatch) ->
     assert len(letters) == 1
     assert "still down" in letters[0].error
     assert worker.replay_dead_letters.apply().get() == 1
+
+
+def test_each_task_gets_a_redis_client_of_its_own_loop() -> None:
+    """Every task runs in a fresh event loop. A shared Redis client made in the first task's
+    loop failed in the next one ("Event loop is closed"), so permission checks, jobs and
+    handlers failed in a real worker after its first task."""
+    from app.core.redis import get_redis
+
+    async def uses_redis(_sessions: Any) -> bool:
+        return bool(await get_redis().ping())
+
+    assert worker.run_async(uses_redis)
+    assert worker.run_async(uses_redis)
+    assert worker.run_async(uses_redis)

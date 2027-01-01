@@ -51,7 +51,11 @@ celery_app.conf.update(
 
 
 def run_async[T](fn: Callable[[async_sessionmaker[AsyncSession]], Awaitable[T]]) -> T:
-    """Each task gets its own loop and a pool-less engine, so no connection crosses loops."""
+    """Each task gets its own loop, a pool-less engine and a fresh Redis client, so no
+    connection crosses loops."""
+    from app.core.redis import close_redis, get_redis
+
+    get_redis.cache_clear()  # one made in an earlier task's loop is dead in this one
 
     async def _main() -> T:
         engine = create_async_engine(settings.database_url, poolclass=NullPool)
@@ -59,6 +63,7 @@ def run_async[T](fn: Callable[[async_sessionmaker[AsyncSession]], Awaitable[T]])
             return await fn(async_sessionmaker(engine, expire_on_commit=False))
         finally:
             await engine.dispose()
+            await close_redis()
 
     return asyncio.run(_main())
 
