@@ -5,7 +5,7 @@ import uuid
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import school_today
@@ -203,6 +203,41 @@ async def _received(db: AsyncSession, pay: Payment) -> None:
     )
 
 
+# Payments whose reference still stands. A bounced cheque can be handed in again, and a
+# cancelled receipt was a mistake, so neither blocks the same reference.
+_LIVE = ("pending", "cleared", "refunded")
+
+
+async def _refuse_repeated_reference(
+    db: AsyncSession, student: Student, method: str, reference: str
+) -> None:
+    """The same UPI or card transaction, or the same pupil's cheque, is money received once.
+    A second receipt for it (a double press of Save on a slow connection, or two cashiers
+    entering one slip) is refused with the receipt that already has it. Two requests at the
+    same moment wait for each other on a lock for that reference, so only one gets through."""
+    ref = reference.strip()
+    key = f"fees:pay:{student.school_id}:{method}:{ref.upper()}"
+    if method == "cheque":
+        key += f":{student.id}"
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": key})
+    stmt = select(Payment).where(
+        Payment.school_id == student.school_id,
+        Payment.method == method,
+        func.upper(func.trim(Payment.reference)) == ref.upper(),
+        Payment.status.in_(_LIVE),
+    )
+    if method == "cheque":
+        stmt = stmt.where(Payment.student_id == student.id)
+    same = (await db.execute(stmt.limit(1))).scalar_one_or_none()
+    if same is not None:
+        raise Conflict(
+            f"This {'cheque' if method == 'cheque' else 'transaction'} is already on receipt "
+            f"{same.receipt_number}",
+            code="fees.duplicate_reference",
+            details={"payment_id": str(same.id), "receipt_number": same.receipt_number},
+        )
+
+
 async def collect(
     db: AsyncSession,
     student: Student,
@@ -224,6 +259,8 @@ async def collect(
             "Give the cheque number or transaction reference", code="fees.reference"
         )
     received = on or school_today()
+    if provider_payment_id is None and reference and method in ("upi", "card", "cheque"):
+        await _refuse_repeated_reference(db, student, method, reference)
     pay = Payment(
         id=uuid7(),
         org_id=student.org_id,

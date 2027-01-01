@@ -5,13 +5,14 @@ from datetime import date, datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import Select, func, select
 
 from app.core.clock import school_date, school_today
 from app.core.http.deps import TenantDB
 from app.core.http.errors import NotFound, ValidationFailed
+from app.core.http.idempotency import Idempotency
 from app.core.http.pagination import page_from_rows, paginate
 from app.core.jobs import service as jobs
 from app.modules.academic.models import AcademicYear
@@ -318,7 +319,7 @@ async def list_invoices(
     overdue: bool = False,
     student_id: uuid.UUID | None = None,
     cursor: str | None = None,
-    limit: int = 200,
+    limit: int = Query(200, ge=1, le=500),
 ) -> dict[str, object]:
     """One page of a school's invoices, oldest first. Follow next_cursor for the rest."""
     _school(actor, I_R, school_id)
@@ -531,7 +532,7 @@ async def list_waivers(
     db: TenantDB,
     student_id: uuid.UUID | None = None,
     cursor: str | None = None,
-    limit: int = 200,
+    limit: int = Query(200, ge=1, le=500),
 ) -> dict[str, object]:
     """Late fee waived by hand: which invoice, how much, why and by whom."""
     _school(actor, I_R, school_id)
@@ -589,11 +590,21 @@ async def _payment(db: TenantDB, actor: Actor, payment_id: uuid.UUID, code: str)
 
 @router.post("/payments", status_code=201, dependencies=[require(P_C)])
 async def collect_payment(
-    body: PaymentIn, request: Request, actor: CurrentActor, db: TenantDB
+    body: PaymentIn, request: Request, response: Response, actor: CurrentActor, db: TenantDB
 ) -> dict[str, Any]:
-    """Money taken at the counter. Cash, UPI and card count at once; a cheque waits to clear."""
+    """Money taken at the counter. Cash, UPI and card count at once; a cheque waits to clear.
+    With an Idempotency-Key header, the same payment sent again gets the first receipt back
+    (200); a UPI, card or cheque reference already on a receipt is refused (409)."""
     not_during_support(actor)
     student = await visibility.get_visible(db, actor, P_C, body.student_id)
+    idem = await Idempotency.begin(
+        db, request, actor.account_id, "fees.payment", body.model_dump(mode="json")
+    )
+    if idem is not None and (first := await idem.earlier()) is not None:
+        earlier = await db.get(Payment, first)
+        if earlier is not None:
+            response.status_code = 200
+            return payments.payment_out(earlier)
     if body.received_on and body.received_on > school_today():
         raise ValidationFailed("A payment can't be dated in the future", code="fees.future_date")
     s = await fees_settings(request, db, actor, student.school_id)
@@ -609,6 +620,8 @@ async def collect_payment(
         s,
         actor.account_id,
     )
+    if idem is not None:
+        await idem.remember(pay.id)
     return payments.payment_out(pay)
 
 
@@ -624,7 +637,7 @@ async def list_payments(
     method: str | None = None,
     cancel_pending: bool = False,
     cursor: str | None = None,
-    limit: int = 200,
+    limit: int = Query(200, ge=1, le=500),
 ) -> dict[str, object]:
     """One page of receipts, oldest first. Follow next_cursor for the rest. cancel_pending
     gives only receipts someone has asked to cancel, for a second person to decide."""
@@ -823,7 +836,7 @@ async def list_refunds(
     actor: CurrentActor,
     db: TenantDB,
     cursor: str | None = None,
-    limit: int = 200,
+    limit: int = Query(200, ge=1, le=500),
 ) -> dict[str, object]:
     """One page of refunds, oldest first, each with the receipt it came from."""
     _school(actor, I_R, school_id)
@@ -933,7 +946,7 @@ async def list_issues(
     db: TenantDB,
     open_only: bool = True,
     cursor: str | None = None,
-    limit: int = 200,
+    limit: int = Query(200, ge=1, le=500),
 ) -> dict[str, object]:
     _school(actor, I_R, school_id)
     stmt = select(ReconIssue).where(ReconIssue.school_id == school_id)
@@ -1002,7 +1015,7 @@ async def list_mandates(
     actor: CurrentActor,
     db: TenantDB,
     cursor: str | None = None,
-    limit: int = 200,
+    limit: int = Query(200, ge=1, le=500),
 ) -> dict[str, object]:
     _school(actor, I_R, school_id)
     rows, nxt = await _page(
