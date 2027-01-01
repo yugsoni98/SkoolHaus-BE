@@ -302,6 +302,20 @@ ADDITIONS: dict[int, dict[str, tuple[str, ...]]] = {
         "principal": ("fees.payment.cancel",),
         "accountant": ("fees.payment.cancel",),
     },
+    # PEN and APAAR ID are shown only to those who need them.
+    17: {
+        r: ("people.student.read_ids",)
+        for r in (
+            "org_owner",
+            "school_admin",
+            "principal",
+            "front_desk",
+            "admission_officer",
+            "class_teacher",
+            "guardian",
+            "student",
+        )
+    },
 }
 CURRENT_VERSION = max(ADDITIONS, default=1)
 

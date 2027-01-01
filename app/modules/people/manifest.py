@@ -9,6 +9,7 @@ manifest = ModuleManifest(
     depends_on=("platform", "access", "audit", "academic"),
     settings_schema=PeopleSettings,
     router="app.modules.people.router:router",
+    event_handlers="app.modules.people.retention",
     extra_routers=(
         ("app.modules.people.files_router:router", "/files"),
         ("app.modules.people.me_router:router", "/me"),
@@ -25,6 +26,7 @@ manifest = ModuleManifest(
             "See category, minority and income details",
             sensitive=True,
         ),
+        PermissionDef("people.student.read_ids", "See PEN and APAAR ID numbers"),
         PermissionDef("people.student.promote", "Run the end-of-year promotion"),
         PermissionDef("people.guardian.read", "See guardians and their links"),
         PermissionDef("people.guardian.manage", "Change guardians, links and restrictions"),

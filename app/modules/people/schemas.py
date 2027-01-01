@@ -17,6 +17,10 @@ PreviousStatus = Literal["same_school", "other_school", "anganwadi", "not_studyi
 HEALTH = Sensitive("health", "people.student.read_health")
 SOCIAL = Sensitive("social", "people.student.read_social")
 IDENTITY = Sensitive("identity", "people.student.read_identity")
+# PEN and APAAR ID: government numbers that follow the child for life. The office, the
+# principal, the class teacher and the family see them; subject teachers and the accounts
+# office don't.
+GOV_ID = Sensitive("gov_id", "people.student.read_ids")
 
 
 class StudentProfile(BaseModel):
@@ -109,8 +113,8 @@ class StudentOut(BaseModel):
     admission_number: str
     admission_date: date
     status: str
-    pen: str | None
-    apaar_id: str | None
+    pen: Annotated[str | None, GOV_ID] = None
+    apaar_id: Annotated[str | None, GOV_ID] = None
     aadhaar: Annotated[str | None, IDENTITY] = None  # masked
     name_as_aadhaar: Annotated[str | None, IDENTITY] = None
     mother_tongue: str | None
@@ -224,6 +228,10 @@ class ConsentIn(BaseModel):
     method: Literal["paper", "app", "in_person"] = "in_person"
     guardian_id: uuid.UUID | None = None
     note: str | None = Field(default=None, max_length=300)
+    # A paper form needs one of these: the scan uploaded to /consents/proof, or where the
+    # signed form is kept (a file number, a cupboard).
+    proof_document_id: uuid.UUID | None = None
+    paper_kept_at: str | None = Field(default=None, max_length=200)
 
 
 class Qualification(BaseModel):

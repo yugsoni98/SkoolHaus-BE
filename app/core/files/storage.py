@@ -50,6 +50,8 @@ class Backend(Protocol):
 
     async def get(self, key: str) -> bytes: ...
 
+    async def delete(self, key: str) -> None: ...
+
 
 def _write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -71,6 +73,9 @@ class LocalBackend:
 
     async def get(self, key: str) -> bytes:
         return await asyncio.to_thread(_read, self.root / key)
+
+    async def delete(self, key: str) -> None:
+        await asyncio.to_thread((self.root / key).unlink, missing_ok=True)
 
 
 def _boto3_client(s: Settings) -> Any:
@@ -125,6 +130,10 @@ class S3Backend:
             if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
                 raise NotFound(code="file.not_found") from exc
             raise
+
+    async def delete(self, key: str) -> None:
+        # S3 answers a delete of a missing key with success, so a retry is harmless.
+        await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=self._key(key))
 
 
 _s3: tuple[tuple[Any, ...], S3Backend] | None = None
@@ -218,6 +227,14 @@ async def save_generated(
 
 async def read(row: FileObject) -> bytes:
     return await backend().get(row.storage_key)
+
+
+async def delete_keys(keys: list[str]) -> None:
+    """Remove stored files for good. Call it only after the rows that pointed to them are gone
+    and committed (deletion requests send the keys through the outbox for this)."""
+    b = backend()
+    for key in keys:
+        await b.delete(key)
 
 
 def _sig(payload: str) -> str:

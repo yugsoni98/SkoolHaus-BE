@@ -129,7 +129,13 @@ async def guardian(
         c = await client.post(
             f"{P}/students/{kid['id']}/consents",
             headers=owner,
-            json={"purpose": "whatsapp", "given": True, "method": "paper", "guardian_id": g["id"]},
+            json={
+                "purpose": "whatsapp",
+                "given": True,
+                "method": "paper",
+                "guardian_id": g["id"],
+                "paper_kept_at": "Office consent file",
+            },
         )
         assert c.status_code == 201, c.text
     return g
