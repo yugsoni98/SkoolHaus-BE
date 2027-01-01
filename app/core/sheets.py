@@ -121,12 +121,19 @@ def download(
     header: list[str], rows: list[list[Any]], name: str, fmt: str, title: str = ""
 ) -> Response:
     """A file response; name has no extension, fmt is xlsx or csv."""
-    if fmt == "xlsx":
-        body, media, ext = xlsx_bytes(header, rows, title or name), XLSX, "xlsx"
-    else:
-        body, media, ext = csv_bytes(header, rows), "text/csv; charset=utf-8", "csv"
+    body, filename, media = file_bytes(header, rows, name, fmt, title)
     return Response(
         body,
         media_type=media,
-        headers={"Content-Disposition": f'attachment; filename="{name}.{ext}"'},
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+def file_bytes(
+    header: list[str], rows: list[list[Any]], name: str, fmt: str, title: str = ""
+) -> tuple[bytes, str, str]:
+    """The file itself, its name with the extension, and its content type: what download()
+    sends, for a background job to store instead."""
+    if fmt == "xlsx":
+        return xlsx_bytes(header, rows, title or name), f"{name}.xlsx", XLSX
+    return csv_bytes(header, rows), f"{name}.csv", "text/csv; charset=utf-8"

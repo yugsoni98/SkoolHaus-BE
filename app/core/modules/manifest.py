@@ -46,5 +46,6 @@ class ModuleManifest:
     permissions: tuple[PermissionDef, ...] = ()
     settings_schema: type[BaseModel] | None = None
     menu: tuple[MenuItem, ...] = ()
-    event_handlers: str | None = None  # module path imported to register @on handlers
+    # Module path(s) imported to register @on handlers and background job kinds.
+    event_handlers: str | tuple[str, ...] | None = None
     schedules: tuple[Schedule, ...] = field(default=())

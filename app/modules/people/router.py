@@ -15,7 +15,9 @@ from app.core.http.deps import TenantDB
 from app.core.http.errors import Forbidden, NotFound, ValidationFailed
 from app.core.http.pagination import page_from_rows, paginate
 from app.core.http.sensitive import redact
+from app.core.jobs import files as job_files
 from app.modules.academic.models import AcademicYear, PromotionMap, Section
+from app.modules.access import job_actor
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.access.service import check_owner_target
 from app.modules.audit.writer import audit, audit_download
@@ -23,16 +25,15 @@ from app.modules.identity.models import Person, UserAccount
 from app.modules.people import (
     documents,
     guardians,
-    importer,
     leaving,
     matching,
     privacy,
     sheet_export,
     staff,
     students,
-    udise,
     visibility,
 )
+from app.modules.people import jobs as people_jobs
 from app.modules.people.models import (
     DataRequest,
     Enrolment,
@@ -73,6 +74,13 @@ from app.modules.people.settings import PeopleSettings
 from app.modules.platform import settings_store
 
 router = APIRouter()
+
+
+def _file(data: bytes, name: str, media: str) -> Response:
+    return Response(
+        data, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'}
+    )
+
 
 S_R, S_W = "people.student.read", "people.student.manage"
 
@@ -1204,9 +1212,17 @@ async def promote(
 
 @router.post("/import", dependencies=[require("people.import")])
 async def import_students(
-    request: Request, actor: CurrentActor, db: TenantDB, year_id: uuid.UUID, check_only: bool = True
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    response: Response,
+    year_id: uuid.UUID,
+    check_only: bool = True,
+    background: bool = False,
 ) -> dict[str, Any]:
-    """The CSV is the raw request body. With check_only false, every row is saved or none."""
+    """The CSV or Excel file is the raw request body. With check_only false, every row is
+    saved or none. With background=true the file is kept for a job (202), which checks or
+    saves it and answers the same, followed at GET /jobs/{id}."""
     not_during_support(actor)
     year = await db.get(AcademicYear, year_id)
     if year is None:
@@ -1214,26 +1230,26 @@ async def import_students(
     await visibility.require_school(actor, "people.import", year.school_id)
     await visibility.require_school(actor, S_W, year.school_id)
     raw = await _read_body(request)
-    if sheets.is_xlsx(raw):
-        text = sheets.to_csv_text(sheets.read_rows(raw))
-    else:
-        text = raw.decode("utf-8-sig", errors="replace")
-    good, errors = await importer.check(db, year, text)
-    counts = {
-        "to_add": sum(1 for r in good if r["mode"] == "add"),
-        "to_update": sum(1 for r in good if r["mode"] == "update"),
-    }
-    if errors or check_only:
-        return {
-            "saved": 0,
-            "valid_rows": len(good),
-            **counts,
-            "errors": errors[:200],
-            "error_count": len(errors),
-        }
     settings = await people_settings(request, db, actor, year.school_id)
-    done = await importer.save(db, year, good, settings, actor.account_id)
-    return {"valid_rows": len(good), **counts, **done, "errors": [], "error_count": 0}
+    if background:
+        sheets.read_rows(raw)  # an unreadable or oversized file is refused at once
+        upload = await job_files.keep_upload(
+            db, actor.org_id, year.school_id, raw, "students-import", actor.account_id
+        )
+        return await job_actor.start(
+            db,
+            actor,
+            response,
+            people_jobs.IMPORT,
+            {
+                "year_id": str(year.id),
+                "check_only": check_only,
+                "settings": settings.model_dump(mode="json"),
+                **upload,
+            },
+            year.school_id,
+        )
+    return await people_jobs.student_import(db, year, raw, check_only, settings, actor.account_id)
 
 
 @router.get("/import/template", dependencies=[require("people.import")])
@@ -1247,66 +1263,50 @@ async def import_template(format: Literal["xlsx", "csv"] = "xlsx") -> Response:
 async def export_students(
     actor: CurrentActor,
     db: TenantDB,
+    response: Response,
     year_id: uuid.UUID,
     section_id: uuid.UUID | None = None,
     format: Literal["xlsx", "csv"] = "xlsx",
-) -> Response:
+    background: bool = False,
+) -> Any:
     """The year's students in the import's columns. Phones and category only for staff who
-    may see them."""
+    may see them. With background=true the file is made by a job (202)."""
     year = await db.get(AcademicYear, year_id)
     if year is None:
         raise NotFound(code="record.not_found")
     if section_id is None:
         await visibility.require_school(actor, "people.export", year.school_id)
-    header, rows = await sheet_export.students_table(
-        db,
-        actor,
-        year,
-        section_id,
-        with_social=actor.has("people.student.read_social"),
-        with_family=actor.has(G_R),
-        with_phones=actor.has(G_R),
-    )
-    await audit(
-        db,
-        "people.students.exported",
-        target_type="academic_year",
-        target_id=year.id,
-        changes={"rows": len(rows), "format": format, "section": str(section_id or "")},
-    )
-    return sheets.download(header, rows, f"students-{year.name}", format, "Students")
+    if background:
+        params = {"year_id": str(year.id), "section_id": str(section_id or ""), "format": format}
+        return await job_actor.start(
+            db, actor, response, people_jobs.EXPORT_STUDENTS, params, year.school_id
+        )
+    data, name, media, _n = await people_jobs.students_file(db, actor, year, section_id, format)
+    return _file(data, name, media)
 
 
 @router.post("/exports/udise", dependencies=[require("people.export")])
 async def export_udise(
-    actor: CurrentActor, db: TenantDB, year_id: uuid.UUID, include_aadhaar: bool = False
+    actor: CurrentActor,
+    db: TenantDB,
+    response: Response,
+    year_id: uuid.UUID,
+    include_aadhaar: bool = False,
+    background: bool = False,
 ) -> dict[str, Any]:
     not_during_support(actor)
     year = await db.get(AcademicYear, year_id)
     if year is None:
         raise NotFound(code="record.not_found")
-    await visibility.require_school(actor, "people.export", year.school_id)
-    if include_aadhaar:
-        if not actor.has("people.student.read_identity"):
-            raise Forbidden(details={"missing": ["people.student.read_identity"]})
-        await visibility.require_school(actor, "people.student.read_identity", year.school_id)
-    data, count = await udise.build(db, year, include_aadhaar)
+    await people_jobs.check_udise(actor, year, include_aadhaar)
+    if background:
+        params = {"year_id": str(year.id), "include_aadhaar": include_aadhaar}
+        return await job_actor.start(
+            db, actor, response, people_jobs.EXPORT_UDISE, params, year.school_id
+        )
+    data, name, count = await people_jobs.udise_file(db, year, include_aadhaar)
     f = await storage.save_generated(
-        db,
-        actor.org_id,
-        year.school_id,
-        data,
-        f"udise-students-{year.name}.csv",
-        "text/csv",
-        actor.account_id,
-    )
-    await audit(
-        db,
-        "people.export.udise",
-        target_type="academic_year",
-        target_id=year.id,
-        changes={"rows": count, "aadhaar": include_aadhaar},
-        sensitive=frozenset({"identity"}) if include_aadhaar else frozenset(),
+        db, actor.org_id, year.school_id, data, name, "text/csv", actor.account_id
     )
     token = storage.link_token(actor.org_id, f.id, actor.account_id)
     return {
@@ -1367,21 +1367,22 @@ async def consent_overview(
 async def export_apaar(
     actor: CurrentActor,
     db: TenantDB,
+    response: Response,
     year_id: uuid.UUID,
     format: Literal["xlsx", "csv"] = "xlsx",
-) -> Response:
+    background: bool = False,
+) -> Any:
     """The APAAR checklist: what ID creation on the UDISE+ portal asks for, per student, and
-    what is still missing. Aadhaar shows its last four digits only."""
+    what is still missing. Aadhaar shows its last four digits only. With background=true
+    the file is made by a job (202)."""
     year = await _year(db, actor, "people.export", year_id)
-    rows = await privacy.apaar_table(db, year.school_id, year.id)
-    await audit(
-        db,
-        "people.export.apaar",
-        target_type="academic_year",
-        target_id=year.id,
-        changes={"rows": len(rows), "format": format},
-    )
-    return sheets.download(list(privacy.APAAR_COLUMNS), rows, f"apaar-{year.name}", format, "APAAR")
+    if background:
+        params = {"year_id": str(year.id), "format": format}
+        return await job_actor.start(
+            db, actor, response, people_jobs.EXPORT_APAAR, params, year.school_id
+        )
+    data, name, media, _n = await people_jobs.apaar_file(db, year, format)
+    return _file(data, name, media)
 
 
 @router.post("/imports/apaar", dependencies=[require(S_W)])
@@ -1390,12 +1391,24 @@ async def import_apaar(
     actor: CurrentActor,
     db: TenantDB,
     school_id: uuid.UUID,
+    response: Response,
     check_only: bool = True,
+    background: bool = False,
 ) -> dict[str, Any]:
-    """APAAR IDs from the UDISE+ portal, as Excel or CSV with admission_number and apaar_id."""
+    """APAAR IDs from the UDISE+ portal, as Excel or CSV with admission_number and apaar_id.
+    With background=true a job checks or saves the file (202)."""
     not_during_support(actor)
     await visibility.require_school(actor, S_W, school_id)
-    rows = sheets.read_rows(await _read_body(request))
+    raw = await _read_body(request)
+    rows = sheets.read_rows(raw)
+    if background:
+        upload = await job_files.keep_upload(
+            db, actor.org_id, school_id, raw, "apaar-import", actor.account_id
+        )
+        params = {"school_id": str(school_id), "check_only": check_only, **upload}
+        return await job_actor.start(
+            db, actor, response, people_jobs.APAAR_IMPORT, params, school_id
+        )
     return await privacy.apaar_import(db, school_id, rows, save=not check_only)
 
 

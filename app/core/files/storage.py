@@ -225,6 +225,28 @@ async def save_generated(
     return row
 
 
+async def save_job_input(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    school_id: uuid.UUID | None,
+    data: bytes,
+    name: str,
+    actor_id: uuid.UUID | None,
+) -> FileObject:
+    """An upload a background job reads, such as a student import sheet. It is never
+    offered for download, and the job removes it when it ends."""
+    limit = get_settings().files_max_bytes
+    if not data:
+        raise ValidationFailed("The file is empty", code="file.empty")
+    if len(data) > limit:
+        raise ValidationFailed(
+            f"Files can be up to {limit // (1024 * 1024)} MB", code="file.too_large"
+        )
+    return await save_generated(
+        db, org_id, school_id, data, name, "application/octet-stream", actor_id
+    )
+
+
 async def read(row: FileObject) -> bytes:
     return await backend().get(row.storage_key)
 

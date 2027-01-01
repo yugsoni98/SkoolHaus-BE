@@ -89,8 +89,9 @@ class ModuleRegistry:
 
     def load_handlers(self) -> None:
         for m in self.manifests:
-            if m.event_handlers:
-                importlib.import_module(m.event_handlers)
+            paths = (m.event_handlers,) if isinstance(m.event_handlers, str) else m.event_handlers
+            for path in paths or ():
+                importlib.import_module(path)
 
     def mount(self, app: FastAPI, prefix: str = "/api/v1") -> None:
         self.load_handlers()

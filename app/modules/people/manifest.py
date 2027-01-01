@@ -9,7 +9,7 @@ manifest = ModuleManifest(
     depends_on=("platform", "access", "audit", "academic"),
     settings_schema=PeopleSettings,
     router="app.modules.people.router:router",
-    event_handlers="app.modules.people.retention",
+    event_handlers=("app.modules.people.retention", "app.modules.people.jobs"),
     extra_routers=(
         ("app.modules.people.files_router:router", "/files"),
         ("app.modules.people.me_router:router", "/me"),
