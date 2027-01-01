@@ -16,6 +16,7 @@ from app.core.http.deps import TenantDB
 from app.core.http.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.core.jobs import service as jobs
 from app.modules.academic.models import AcademicYear, SchoolClass, Section
+from app.modules.access import job_actor
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.attendance.sheet import today
 from app.modules.audit.writer import audit, audit_download
@@ -1005,10 +1006,21 @@ async def readiness(plan_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> di
 
 @router.post("/plans/{plan_id}/publish", dependencies=[require(PUBLISH)])
 async def publish(
-    plan_id: uuid.UUID, actor: CurrentActor, db: TenantDB, body: PublishIn | None = None
+    plan_id: uuid.UUID,
+    actor: CurrentActor,
+    db: TenantDB,
+    response: Response,
+    body: PublishIn | None = None,
+    background: bool = False,
 ) -> dict[str, Any]:
+    """With background=true the readiness check and the publishing run in a job (202); the
+    results notice to families goes out from it as it does here."""
     not_during_support(actor)
     plan = await _plan(db, actor, plan_id, PUBLISH)
+    if background:
+        ids = [str(x) for x in body.section_ids] if body and body.section_ids else None
+        params = {"plan_id": str(plan.id), "section_ids": ids, "on": today().isoformat()}
+        return await job_actor.start(db, actor, response, exam_jobs.PUBLISH, params, plan.school_id)
     n = await service.publish(
         db, plan, actor.account_id, today(), body.section_ids if body else None
     )
@@ -1051,22 +1063,58 @@ async def export(
     plan_id: uuid.UUID,
     actor: CurrentActor,
     db: TenantDB,
+    response: Response,
     board: Literal["cbse", "cisce", "state"] = "cbse",
     format: Literal["csv", "xlsx"] = "csv",
-) -> Response:
+    background: bool = False,
+) -> Any:
+    """The marks in the board's columns; with background=true a job makes the file (202)."""
     plan = await _plan(db, actor, plan_id, PUBLISH)
-    header, rows = await service.export_table(db, plan, board)
-    await audit_download(
-        db,
-        "exams.board_export",
-        fmt=format,
-        target_type="assessment_plan",
-        target_id=plan.id,
-        rows=len(rows),
-        school_id=plan.school_id,
-        board=board,
+    if background:
+        params = {"plan_id": str(plan.id), "board": board, "format": format}
+        return await job_actor.start(db, actor, response, exam_jobs.EXPORT, params, plan.school_id)
+    data, name, media, _n = await exam_jobs.board_file(db, plan, board, format)
+    return Response(
+        data, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'}
     )
-    return sheets.download(header, rows, f"marks-{board}", format, board.upper())
+
+
+@router.post("/plans/{plan_id}/report-cards", dependencies=[require(READ)])
+async def report_cards(
+    plan_id: uuid.UUID,
+    section_id: uuid.UUID,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    response: Response,
+    background: bool = False,
+) -> Any:
+    """Every report card of a section in one zip, a PDF per pupil. A whole section is heavy,
+    so with background=true a job makes the zip (202) and the starter downloads it."""
+    plan = await _plan(db, actor, plan_id, READ, whole_school=False)
+    section = await db.get(Section, section_id)
+    if (
+        section is None
+        or section.class_id != plan.class_id
+        or not actor.scope_for(READ).covers_section(plan.school_id, section.id)
+    ):
+        raise NotFound(code="record.not_found")
+    att = await attendance_rules(request, db, actor.org_id, plan.school_id)
+    if background:
+        params = {
+            "plan_id": str(plan.id),
+            "section_id": str(section.id),
+            "attendance": att.model_dump(mode="json") if att is not None else None,
+        }
+        return await job_actor.start(
+            db, actor, response, exam_jobs.REPORT_CARDS, params, plan.school_id
+        )
+    data, name, _n = await exam_jobs.report_cards_zip(db, plan, section, att)
+    return Response(
+        data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
 
 
 # Progress card --------------------------------------------------------------------------

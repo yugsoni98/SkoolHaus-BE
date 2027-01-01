@@ -492,9 +492,21 @@ async def list_clashes(tt_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> d
 
 
 @router.post("/timetables/{tt_id}/publish", dependencies=[require(PUBLISH)])
-async def publish(tt_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> dict[str, Any]:
+async def publish(
+    tt_id: uuid.UUID,
+    actor: CurrentActor,
+    db: TenantDB,
+    response: Response,
+    background: bool = False,
+) -> dict[str, Any]:
+    """With background=true the clash check and publishing run in a job (202)."""
     not_during_support(actor)
     tt = await _tt(db, actor, tt_id, PUBLISH)
+    if background:
+        from app.modules.access import job_actor
+
+        params = {"timetable_id": str(tt.id)}
+        return await job_actor.start(db, actor, response, tt_jobs.PUBLISH, params, tt.school_id)
     tt = await service.publish(db, tt, actor.account_id)
     return {"id": str(tt.id), "status": tt.status}
 

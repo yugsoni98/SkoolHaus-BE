@@ -11,7 +11,9 @@ from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
 from app.core.http.errors import Conflict, NotFound, ValidationFailed
 from app.modules.academic.models import AcademicYear, Section
+from app.modules.access import job_actor
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
+from app.modules.attendance import jobs as att_jobs
 from app.modules.attendance import leave, sheet, staffdays, summary, sync
 from app.modules.attendance.models import AttendanceDevice, DeviceUser, LeaveRequest
 from app.modules.attendance.settings import AttendanceSettings
@@ -400,9 +402,12 @@ async def udise_days(
     request: Request,
     actor: CurrentActor,
     db: TenantDB,
+    response: Response,
     as_of: date | None = None,
+    background: bool = False,
 ) -> dict[str, Any]:
-    """Fills days attended on each enrolment for the UDISE+ export."""
+    """Fills days attended on each enrolment for the UDISE+ export. With background=true a
+    job fills them (202) and answers the same."""
     not_during_support(actor)
     year = await db.get(AcademicYear, year_id)
     if year is None:
@@ -410,16 +415,16 @@ async def udise_days(
     _school(actor, REPORT, year.school_id)
     s = await att_settings(request, db, actor, year.school_id)
     day = as_of or sheet.today()
-    n = await summary.fill_udise_days(db, year, s, day)
-    await audit(
-        db,
-        "attendance.udise_days.filled",
-        target_type="academic_year",
-        target_id=year.id,
-        school_id=year.school_id,
-        changes={"as_of": day.isoformat(), "students": n},
-    )
-    return {"students": n}
+    if background:
+        params = {
+            "year_id": str(year.id),
+            "as_of": day.isoformat(),
+            "settings": s.model_dump(mode="json"),
+        }
+        return await job_actor.start(
+            db, actor, response, att_jobs.UDISE_DAYS, params, year.school_id
+        )
+    return await att_jobs.fill_udise_days(db, year, s, day)
 
 
 # Offline marking ------------------------------------------------------------------------
@@ -1006,14 +1011,13 @@ async def month_register(
     request: Request,
     actor: CurrentActor,
     db: TenantDB,
+    response: Response,
     format: str = "xlsx",
-) -> Response:
+    background: bool = False,
+) -> Any:
     """The month's register as a sheet: a row per pupil, a column per day. In period mode a
-    day shows the periods present, such as 6/8."""
-    import calendar
+    day shows the periods present, such as 6/8. With background=true a job makes it (202)."""
     import re
-
-    from app.core import sheets
 
     if not re.fullmatch(r"\d{4}-\d{2}", month) or format not in ("xlsx", "csv"):
         raise ValidationFailed("Give the month as 2026-08", code="attendance.month")
@@ -1022,16 +1026,17 @@ async def month_register(
     if not 1 <= m <= 12:
         raise ValidationFailed("Give the month as 2026-08", code="attendance.month")
     s = await att_settings(request, db, actor, section.school_id)
-    header, rows = await summary.month_grid(db, section, y, m, s)
-    await audit_download(
-        db,
-        "attendance.register",
-        fmt=format,
-        target_type="section",
-        target_id=section.id,
-        rows=len(rows),
-        school_id=section.school_id,
-        month=month,
+    if background:
+        params = {
+            "section_id": str(section.id),
+            "month": month,
+            "format": format,
+            "settings": s.model_dump(mode="json"),
+        }
+        return await job_actor.start(
+            db, actor, response, att_jobs.REGISTER, params, section.school_id
+        )
+    data, name, media, _n = await att_jobs.register_file(db, section, y, m, format, s)
+    return Response(
+        data, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'}
     )
-    name = f"register-{section.name}-{calendar.month_abbr[m]}-{y}"
-    return sheets.download(header, rows, name, format, f"{calendar.month_abbr[m]} {y}")

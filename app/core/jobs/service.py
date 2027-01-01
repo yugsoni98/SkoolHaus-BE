@@ -28,6 +28,8 @@ from app.core.logging import get_logger
 
 log = get_logger(__name__)
 EVENT = "core.job.queued"
+# After a job ends its upload's row is gone; the stored bytes go once that has committed.
+DISCARD = "core.job.upload_discarded"
 
 Progress = Callable[[int], Awaitable[None]]
 JobFunc = Callable[[AsyncSession, Job, Progress], Awaitable[dict[str, Any]]]
@@ -73,13 +75,20 @@ async def enqueue(
 
 
 def out(job: Job, file_url: str | None = None) -> dict[str, Any]:
+    # A failed job keeps its error's details (such as which sections aren't ready) where
+    # a done job keeps its result, so the screen can say what to fix as the route would.
+    failed = job.status == "failed"
+    error = None
+    if job.error:
+        details = (job.result or {}).get("error_details") if failed else None
+        error = {"code": job.error_code, "message": job.error, "details": details or {}}
     return {
         "id": str(job.id),
         "kind": job.kind,
         "status": job.status,
         "progress": job.progress,
-        "result": job.result,
-        "error": {"code": job.error_code, "message": job.error} if job.error else None,
+        "result": None if failed else job.result,
+        "error": error,
         "file_url": file_url,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "started_at": job.started_at.isoformat() if job.started_at else None,
@@ -138,6 +147,9 @@ async def run_job(session: AsyncSession, payload: dict[str, Any]) -> None:
         )
     except AppError as exc:
         values.update(status="failed", error=exc.message[:500], error_code=exc.code)
+        if exc.details:
+            details = json.loads(json.dumps(exc.details, default=str))
+            values["result"] = {"error_details": details}
     except Exception as exc:
         log.error("job_failed", kind=job.kind, job_id=str(job.id), exc_info=exc)
         report_exception(exc)
@@ -148,6 +160,7 @@ async def run_job(session: AsyncSession, payload: dict[str, Any]) -> None:
         if file_id:
             values["file_id"] = uuid.UUID(str(file_id))
     await session.execute(update(Job).where(Job.id == job.id).values(**values))
+    await _discard_upload(session, job)
     with tenant_scope(ctx):
         await audit(
             session,
@@ -159,3 +172,25 @@ async def run_job(session: AsyncSession, payload: dict[str, Any]) -> None:
                 **({"error": values["error_code"]} if "error" in values else {}),
             },
         )
+
+
+async def _discard_upload(session: AsyncSession, job: Job) -> None:
+    """The upload a job read is not kept once the job has ended, whatever the outcome."""
+    from app.core.files.models import FileObject
+    from app.core.jobs.files import UPLOAD
+
+    raw = (job.params or {}).get(UPLOAD)
+    row = await session.get(FileObject, uuid.UUID(str(raw))) if raw else None
+    if row is None:
+        return
+    key = row.storage_key
+    await session.delete(row)
+    await session.flush()
+    await emit(session, DISCARD, {"keys": [key]}, org_id=job.org_id)
+
+
+@on(DISCARD, queue="documents")
+async def remove_upload(_session: AsyncSession, payload: dict[str, Any]) -> None:
+    from app.core.files import storage
+
+    await storage.delete_keys([str(k) for k in payload.get("keys", [])])

@@ -13,7 +13,8 @@ class FileObject(IdMixin, TimestampMixin, ActorMixin, OrgScoped, Base):
     storage_key: Mapped[str] = mapped_column(String(200), unique=True)
     sha256: Mapped[str] = mapped_column(String(64))
     size: Mapped[int] = mapped_column(Integer)
-    content_type: Mapped[str] = mapped_column(String(40))
+    # Long enough for the Excel type (application/vnd.openxmlformats-...sheet).
+    content_type: Mapped[str] = mapped_column(String(100))
     original_name: Mapped[str | None] = mapped_column(String(200), default=None)
     scan_status: Mapped[str] = mapped_column(String(12), default="clean")  # clean, pending
 

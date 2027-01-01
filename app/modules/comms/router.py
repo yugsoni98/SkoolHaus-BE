@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
@@ -14,8 +14,10 @@ from app.core.db.ids import uuid7
 from app.core.http.deps import TenantDB
 from app.core.http.errors import Conflict, NotFound, ValidationFailed
 from app.modules.academic.models import SchoolClass, Section
+from app.modules.access import job_actor
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.audit.writer import audit
+from app.modules.comms import background as comms_jobs
 from app.modules.comms import notices, sender, templates
 from app.modules.comms.adapters import ADAPTERS
 from app.modules.comms.models import CommsProvider, Message, MessageTemplate, Notice
@@ -384,12 +386,7 @@ class NoticeEditIn(BaseModel):
 
 
 async def _can_publish(db: TenantDB, actor: Actor, body: NoticeIn | Notice) -> None:
-    scope = actor.scope_for(N_P)
-    if scope.covers_school(body.school_id):
-        return
-    sections = [uuid.UUID(str(s)) for s in body.section_ids]
-    if body.audience != "sections" or not sections or not set(sections) <= scope.sections:
-        raise NotFound(code="record.not_found")
+    comms_jobs.may_publish(actor, body.school_id, body.audience, list(body.section_ids))
 
 
 async def _check_places(
@@ -507,16 +504,24 @@ async def edit_notice(
 
 @router.post("/notices/{notice_id}/publish", dependencies=[require(N_P)])
 async def publish(
-    notice_id: uuid.UUID, request: Request, actor: CurrentActor, db: TenantDB
+    notice_id: uuid.UUID,
+    request: Request,
+    actor: CurrentActor,
+    db: TenantDB,
+    response: Response,
+    background: bool = False,
 ) -> dict[str, Any]:
+    """With background=true a job reaches everyone (202) and answers as this route does."""
     not_during_support(actor)
     row = await db.get(Notice, notice_id)
     if row is None or row.audience == "results":
         raise NotFound(code="record.not_found")
     await _can_publish(db, actor, row)
     cfg = await comms_settings(request, db, actor, row.school_id)
-    reached, by_text = await notices.publish(db, row, actor.account_id, cfg)
-    return {**notices.notice_out(row), "reached": reached, "by_text": by_text}
+    if background:
+        params = {"notice_id": str(row.id), "settings": cfg.model_dump(mode="json")}
+        return await job_actor.start(db, actor, response, comms_jobs.PUBLISH, params, row.school_id)
+    return await comms_jobs.publish_notice(db, row, actor.account_id, cfg)
 
 
 @router.get("/notices", dependencies=[require(N_R)])

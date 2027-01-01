@@ -9,6 +9,7 @@ manifest = ModuleManifest(
     depends_on=("platform", "access", "audit"),
     settings_schema=AcademicSettings,
     router="app.modules.academic.router:router",
+    event_handlers="app.modules.academic.jobs",
     extra_routers=(("app.modules.academic.me_router:router", "/me"),),
     permissions=(
         PermissionDef("academic.year.read", "See academic years and terms"),
