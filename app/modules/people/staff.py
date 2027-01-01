@@ -3,10 +3,10 @@ for every staff member) and staff leaving."""
 
 import uuid
 from collections.abc import Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -16,10 +16,16 @@ from app.core.files.sequences import format_number, next_number
 from app.core.http.errors import Conflict, NotFound, ValidationFailed
 from app.modules.academic.models import TeachingAssignment
 from app.modules.access import permissions
+from app.modules.access.models import Role, RoleAssignment
 from app.modules.audit.writer import audit
-from app.modules.identity.models import UserAccount
+from app.modules.identity.models import LoginIdentity, UserAccount
 from app.modules.identity.sessions import revoke_all_for_account
-from app.modules.people.models import StaffCheck, StaffProfile
+from app.modules.people.models import (
+    Guardian,
+    StaffCheck,
+    StaffProfile,
+    StudentGuardian,
+)
 from app.modules.people.schemas import CheckIn, StaffIn, StaffPatch
 from app.modules.people.settings import PeopleSettings
 from app.modules.platform.models import School
@@ -205,9 +211,96 @@ async def leave(
     return row
 
 
+async def _guardian_role(db: AsyncSession, account_id: uuid.UUID) -> uuid.UUID | None:
+    """The account's parent role, when it is also a parent or guardian of pupils here."""
+    linked = (
+        await db.execute(
+            select(Guardian.id)
+            .join(StudentGuardian, StudentGuardian.guardian_id == Guardian.id)
+            .where(Guardian.account_id == account_id)
+            .limit(1)
+        )
+    ).first()
+    if linked is None:
+        return None
+    return (
+        await db.execute(
+            select(RoleAssignment.id)
+            .join(Role, Role.id == RoleAssignment.role_id)
+            .where(
+                RoleAssignment.account_id == account_id,
+                Role.template_key == "guardian",
+                or_(RoleAssignment.valid_until.is_(None), RoleAssignment.valid_until > func.now()),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def _phone_sign_in(db: AsyncSession, account: UserAccount) -> None:
+    """Parents sign in with a code sent to their phone. A leaver who signed in by email only
+    gets their guardian record's phone as a sign-in too."""
+    has_phone = (
+        await db.execute(
+            select(LoginIdentity.id).where(
+                LoginIdentity.account_id == account.id, LoginIdentity.kind == "phone"
+            )
+        )
+    ).first()
+    if has_phone is not None:
+        return
+    phones = (
+        await db.execute(select(Guardian.phones).where(Guardian.account_id == account.id))
+    ).scalar_one_or_none()
+    if phones:
+        db.add(
+            LoginIdentity(
+                id=uuid7(),
+                org_id=account.org_id,
+                account_id=account.id,
+                kind="phone",
+                identifier=phones[0],
+                verified=True,
+            )
+        )
+
+
 async def _end_access(db: AsyncSession, row: StaffProfile) -> None:
+    """Staff access ends. A leaver who is also a parent here keeps the parent role only: every
+    other role ends now, and the account signs in as a parent from then on (by phone code)."""
     account = await db.get(UserAccount, row.account_id)
-    if account is not None and account.status != "disabled":
+    keep = await _guardian_role(db, row.account_id) if account is not None else None
+    if account is not None and keep is not None:
+        ended = (
+            await db.execute(
+                select(RoleAssignment).where(
+                    RoleAssignment.account_id == account.id,
+                    RoleAssignment.id != keep,
+                    or_(
+                        RoleAssignment.valid_until.is_(None),
+                        RoleAssignment.valid_until > func.now(),
+                    ),
+                )
+            )
+        ).scalars()
+        now = datetime.now(UTC)
+        count = 0
+        for a in ended:
+            a.valid_until = max(now, a.valid_from)
+            count += 1
+        was_kind = account.kind
+        account.kind = "guardian"
+        await _phone_sign_in(db, account)
+        await db.flush()
+        await revoke_all_for_account(db, account.id, "staff_left")
+        await audit(
+            db,
+            "people.staff.parent_access_kept",
+            target_type="staff",
+            target_id=row.id,
+            changes={"roles_ended": count, "kind": [was_kind, "guardian"]},
+        )
+    elif account is not None and account.status != "disabled":
         account.status = "disabled"
         await db.flush()
         await revoke_all_for_account(db, account.id, "staff_left")
