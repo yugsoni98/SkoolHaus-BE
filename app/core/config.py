@@ -1,5 +1,6 @@
 """Application settings, read once from the environment."""
 
+import json
 from functools import lru_cache
 from typing import Literal
 
@@ -52,8 +53,37 @@ class Settings(BaseSettings):
     argon2_time_cost: int = 3
     argon2_memory_kib: int = 65536
     argon2_parallelism: int = 2
-    otp_sender: Literal["fake", "disabled"] = "fake"
+    # Who sends sign-in codes: live, console, disabled or fake (see identity/senders.py).
+    # Left empty it means fake in tests and console on a developer's machine; a live
+    # system must choose.
+    otp_sender: Literal["", "fake", "console", "live", "disabled"] = ""
     otp_ttl_seconds: int = 300
+    # Email for codes (OTP_SENDER=live): any SMTP service, such as SES, SendGrid or Zoho.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_tls: Literal["starttls", "ssl", "none"] = "starttls"
+    smtp_timeout_seconds: int = 15
+    # SMS for codes (OTP_SENDER=live): msg91, or http for any gateway with a JSON API.
+    # The sender id and template must be registered on DLT, and SMS_OTP_TEXT must match
+    # the registered template word for word.
+    sms_provider: Literal["", "msg91", "http"] = ""
+    sms_api_url: str = ""
+    sms_auth_header: str = "authkey"
+    sms_auth_value: str = ""
+    sms_sender_id: str = ""
+    sms_template_id: str = ""
+    sms_dlt_template_id: str = ""
+    sms_code_variable: str = "otp"  # MSG91: the template variable that holds the code
+    sms_otp_text: str = (
+        "{code} is your SkoolHaus code. It works for {minutes} minutes. Do not share it."
+    )
+    sms_body_template: str = (
+        '{"to": "{to_digits}", "sender": "{sender}", "template_id": "{dlt_template_id}", '
+        '"message": "{text}"}'
+    )
     jwt_private_key_pem: str = ""
     jwt_previous_public_keys_pem: list[str] = []
     jwt_key_file: str = ".keys/jwt_ed25519.pem"
@@ -72,6 +102,47 @@ class Settings(BaseSettings):
     def is_deployed(self) -> bool:
         return self.app_env in ("staging", "production")
 
+    @property
+    def effective_otp_sender(self) -> str:
+        if self.otp_sender:
+            return self.otp_sender
+        return {"test": "fake", "local": "console"}.get(self.app_env, "")
+
+    def _check_otp(self) -> None:
+        kind = self.effective_otp_sender
+        if kind == "fake" and self.app_env != "test":
+            raise ValueError("the fake OTP sender may only be used in tests")
+        if self.is_deployed and kind in ("", "console"):
+            raise ValueError(
+                "OTP_SENDER must be live or disabled outside local and test "
+                "(the fake OTP sender and the console are for development)"
+            )
+        if kind != "live":
+            return
+        if not self.smtp_host and not self.sms_provider:
+            raise ValueError("OTP_SENDER=live needs SMTP_HOST or SMS_PROVIDER")
+        if self.smtp_host:
+            if not self.smtp_from:
+                raise ValueError("SMTP_FROM must be set to send codes by email")
+            if self.is_deployed and self.smtp_tls == "none":
+                raise ValueError("SMTP_TLS=none is for local testing only")
+        if self.sms_provider:
+            if not self.sms_auth_value or not self.sms_sender_id:
+                raise ValueError("SMS_AUTH_VALUE and SMS_SENDER_ID must be set to send SMS")
+            if self.sms_provider == "msg91" and not self.sms_template_id:
+                raise ValueError("SMS_TEMPLATE_ID must be set for MSG91")
+            if self.sms_provider == "http":
+                if not self.sms_api_url.startswith("https://") and self.is_deployed:
+                    raise ValueError("SMS_API_URL must be an https address")
+                if not self.sms_dlt_template_id:
+                    raise ValueError("SMS_DLT_TEMPLATE_ID must be set for DLT")
+                try:
+                    json.loads(self.sms_body_template)
+                except ValueError as exc:
+                    raise ValueError("SMS_BODY_TEMPLATE must be JSON") from exc
+            if "{code}" not in self.sms_otp_text:
+                raise ValueError("SMS_OTP_TEXT must contain {code}")
+
     @model_validator(mode="after")
     def _check_safety(self) -> "Settings":
         if self.cors_allow_credentials and "*" in self.cors_origins:
@@ -83,10 +154,9 @@ class Settings(BaseSettings):
                 raise ValueError("SECRET_KEY must be a real secret of at least 32 characters")
             if not self.jwt_private_key_pem:
                 raise ValueError("JWT_PRIVATE_KEY_PEM must be set outside local and test")
-            if self.otp_sender == "fake":
-                raise ValueError("the fake OTP sender may only be used in local or test")
             if not self.log_json:
                 self.log_json = True
+        self._check_otp()
         if self.app_env == "production" and not self.platform_ops_ip_allowlist:
             raise ValueError("PLATFORM_OPS_IP_ALLOWLIST must list the support office networks")
         return self
