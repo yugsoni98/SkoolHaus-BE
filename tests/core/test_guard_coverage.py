@@ -63,6 +63,9 @@ async def test_every_org_table_has_forced_row_level_security(conn: AsyncConnecti
     assert missing == [], f"tables with org_id but no forced row-level security: {missing}"
 
 
+TEST_ONLY = ("/_t/", "/test-only/")
+
+
 def _routes(app: FastAPI) -> list[tuple[str, str, object]]:
     out = []
     for route in iter_route_contexts(app.routes):
@@ -78,6 +81,8 @@ def test_every_route_has_a_guard_or_is_listed_as_open(app: FastAPI) -> None:
     assert len(routes) > 300
     bad = []
     for method, path, dependant in routes:
+        if path.startswith(TEST_ONLY):
+            continue  # routes other tests add to the shared app
         if path.startswith("/api/v1/"):
             if path in PUBLIC or _guarded(dependant):
                 continue
