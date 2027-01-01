@@ -18,7 +18,7 @@ from app.core.http.sensitive import redact
 from app.modules.academic.models import AcademicYear, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.access.service import check_owner_target
-from app.modules.audit.writer import audit
+from app.modules.audit.writer import audit, audit_download
 from app.modules.identity.models import Person, UserAccount
 from app.modules.people import (
     documents,
@@ -924,6 +924,15 @@ async def tc_print(tc_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> Respo
     """The certificate as a PDF, to print, sign and stamp."""
     row = await leaving.get_tc(db, tc_id)
     await visibility.get_visible(db, actor, S_R, row.student_id)
+    await audit_download(
+        db,
+        "people.transfer_certificate",
+        fmt="pdf",
+        target_type="student",
+        target_id=row.student_id,
+        school_id=row.school_id,
+        tc_id=row.id,
+    )
     return Response(
         await leaving.tc_pdf(db, row),
         media_type="application/pdf",
@@ -1132,6 +1141,15 @@ async def consent_overview(
         [t["admission_number"], t["name"], *[word[t["consents"][p]] for p in documents.PURPOSES]]
         for t in table
     ]
+    await audit_download(
+        db,
+        "people.consents",
+        fmt=format,
+        target_type="academic_year",
+        target_id=year.id,
+        rows=len(rows),
+        school_id=year.school_id,
+    )
     return sheets.download(header, rows, f"consents-{year.name}", format, "Consents")
 
 

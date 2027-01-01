@@ -79,6 +79,20 @@ async def ask(
     )
     db.add(row)
     await db.flush()
+    await audit(
+        db,
+        "attendance.leave.requested",
+        target_type="student",
+        target_id=student.id,
+        school_id=student.school_id,
+        changes={
+            "leave_id": str(row.id),
+            "from": start.isoformat(),
+            "to": end.isoformat(),
+            "kind": kind,
+            "document_id": str(document_id) if document_id else None,
+        },
+    )
     await emit(
         db, "attendance.leave_requested", {"leave_id": str(row.id), "student_id": str(student.id)}
     )

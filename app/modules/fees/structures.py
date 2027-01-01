@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db.ids import uuid7
 from app.core.http.errors import Conflict, NotFound, ValidationFailed
 from app.modules.academic.models import AcademicYear
-from app.modules.audit.writer import audit
+from app.modules.audit.writer import audit, diff
 from app.modules.fees.models import (
     FeeHead,
     FeeInstalment,
@@ -162,10 +162,33 @@ async def replace(db: AsyncSession, row: FeeStructure, body: StructureIn) -> Fee
     year = await db.get(AcademicYear, row.year_id)
     assert year is not None
     await _check(db, year, body)
+    was = await _comparable(db, row)
     row.name, row.grade_levels = body.name, body.grade_levels
     await _write_parts(db, row, body)
-    await audit(db, "fees.structure.updated", target_type="fee_structure", target_id=row.id)
+    await db.flush()
+    await audit(
+        db,
+        "fees.structure.updated",
+        target_type="fee_structure",
+        target_id=row.id,
+        school_id=row.school_id,
+        changes=diff(was, await _comparable(db, row), sensitive=()),
+    )
     return row
+
+
+async def _comparable(db: AsyncSession, row: FeeStructure) -> dict[str, Any]:
+    """The structure as its screen shows it, without ids that change on every save."""
+    out = await parts(db, row)
+    return {k: _strip_ids(v) for k, v in out.items() if k not in ("id", "status", "updated_at")}
+
+
+def _strip_ids(v: Any) -> Any:
+    if isinstance(v, dict):
+        return {k: _strip_ids(x) for k, x in v.items() if k != "id"}
+    if isinstance(v, list):
+        return [_strip_ids(x) for x in v]
+    return v
 
 
 async def approve(

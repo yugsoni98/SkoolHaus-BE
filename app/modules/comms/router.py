@@ -393,6 +393,20 @@ async def add_notice(body: NoticeIn, actor: CurrentActor, db: TenantDB) -> dict[
     )
     db.add(row)
     await db.flush()
+    await audit(
+        db,
+        "comms.notice.drafted",
+        target_type="notice",
+        target_id=row.id,
+        school_id=row.school_id,
+        changes={
+            "title": body.title,
+            "audience": body.audience,
+            "class_ids": row.class_ids,
+            "section_ids": row.section_ids,
+            "needs_ack": body.needs_ack,
+        },
+    )
     return notices.notice_out(row)
 
 

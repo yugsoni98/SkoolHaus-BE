@@ -15,6 +15,7 @@ from app.modules.access.actor import Actor, CurrentActor, not_during_support, re
 from app.modules.attendance import leave, sheet, staffdays, summary, sync
 from app.modules.attendance.models import AttendanceDevice, DeviceUser, LeaveRequest
 from app.modules.attendance.settings import AttendanceSettings
+from app.modules.audit.writer import audit, audit_download
 from app.modules.people.models import Enrolment, StaffProfile, Student
 from app.modules.people.students import current_enrolment
 from app.modules.platform import settings_store
@@ -263,7 +264,17 @@ async def shortage(
         )
     s = await att_settings(request, db, actor, year.school_id)
     day = as_of or sheet.today()
-    body, _ = await summary.shortage_csv(db, year, day, s, only)
+    body, count = await summary.shortage_csv(db, year, day, s, only)
+    await audit_download(
+        db,
+        "attendance.shortage",
+        fmt="csv",
+        target_type="academic_year",
+        target_id=year.id,
+        rows=count,
+        school_id=year.school_id,
+        as_of=day,
+    )
     return Response(
         body.encode("utf-8-sig"),
         media_type="text/csv; charset=utf-8",
@@ -365,7 +376,17 @@ async def udise_days(
         raise NotFound(code="record.not_found")
     _school(actor, REPORT, year.school_id)
     s = await att_settings(request, db, actor, year.school_id)
-    return {"students": await summary.fill_udise_days(db, year, s, as_of or sheet.today())}
+    day = as_of or sheet.today()
+    n = await summary.fill_udise_days(db, year, s, day)
+    await audit(
+        db,
+        "attendance.udise_days.filled",
+        target_type="academic_year",
+        target_id=year.id,
+        school_id=year.school_id,
+        changes={"as_of": day.isoformat(), "students": n},
+    )
+    return {"students": n}
 
 
 # Offline marking ------------------------------------------------------------------------
@@ -571,6 +592,14 @@ async def add_device(body: DeviceIn, actor: CurrentActor, db: TenantDB) -> dict[
         {"s": body.serial, "o": actor.org_id},
     )
     await db.flush()
+    await audit(
+        db,
+        "attendance.device.added",
+        target_type="attendance_device",
+        target_id=dev.id,
+        school_id=dev.school_id,
+        changes={"serial": dev.serial, "name": dev.name, "allowed_ip": dev.allowed_ip},
+    )
     return _device_out(dev)
 
 
@@ -612,6 +641,23 @@ async def set_device_user(body: DeviceUserIn, actor: CurrentActor, db: TenantDB)
         st = await db.get(Student, body.student_id)
         if st is None or st.school_id != body.school_id:
             raise NotFound(code="record.not_found")
+    from sqlalchemy import select
+
+    old = (
+        await db.execute(
+            select(DeviceUser).where(
+                DeviceUser.school_id == body.school_id, DeviceUser.pin == body.pin
+            )
+        )
+    ).scalar_one_or_none()
+    was = (
+        {
+            "staff_id": str(old.staff_id) if old.staff_id else None,
+            "student_id": str(old.student_id) if old.student_id else None,
+        }
+        if old
+        else None
+    )
     ins = insert(DeviceUser).values(
         id=uuid7(),
         org_id=actor.org_id,
@@ -626,6 +672,18 @@ async def set_device_user(body: DeviceUserIn, actor: CurrentActor, db: TenantDB)
             index_elements=["school_id", "pin"],
             set_={"staff_id": ins.excluded.staff_id, "student_id": ins.excluded.student_id},
         )
+    )
+    now = {
+        "staff_id": str(body.staff_id) if body.staff_id else None,
+        "student_id": str(body.student_id) if body.student_id else None,
+    }
+    await audit(
+        db,
+        "attendance.device_user.matched",
+        target_type="device_user",
+        target_id=old.id if old else None,
+        school_id=body.school_id,
+        changes={"machine_user_id": body.pin, "from": was, "to": now},
     )
     return {
         "pin": body.pin,
@@ -653,6 +711,7 @@ async def edit_device(
         raise NotFound(code="record.not_found")
     _school(actor, DEVICE, dev.school_id)
     data = body.model_dump(exclude_unset=True)
+    was = {k: getattr(dev, k) for k in data}
     if data.get("allowed_ip"):
         try:
             ipaddress.ip_address(data["allowed_ip"])
@@ -664,14 +723,14 @@ async def edit_device(
         setattr(dev, k, v or None if k == "allowed_ip" else v)
     dev.updated_by = actor.account_id
     await db.flush()
-    from app.modules.audit.writer import audit
 
     await audit(
         db,
         "attendance.device.changed",
         target_type="attendance_device",
         target_id=dev.id,
-        changes={k: str(v) for k, v in data.items()},
+        school_id=dev.school_id,
+        changes={k: {"from": was.get(k), "to": getattr(dev, k)} for k in data},
     )
     return _device_out(dev)
 
@@ -754,6 +813,18 @@ async def delete_device_user(user_id: uuid.UUID, actor: CurrentActor, db: Tenant
         raise NotFound(code="record.not_found")
     _school(actor, DEVICE, row.school_id)
     await db.delete(row)
+    await audit(
+        db,
+        "attendance.device_user.removed",
+        target_type="device_user",
+        target_id=row.id,
+        school_id=row.school_id,
+        changes={
+            "machine_user_id": row.pin,
+            "staff_id": str(row.staff_id) if row.staff_id else None,
+            "student_id": str(row.student_id) if row.student_id else None,
+        },
+    )
     return Response(status_code=204)
 
 
@@ -800,18 +871,15 @@ async def month_register(
         raise ValidationFailed("Give the month as 2026-08", code="attendance.month")
     s = await att_settings(request, db, actor, section.school_id)
     header, rows = await summary.month_grid(db, section, y, m, s)
-    await _audit_register(db, section, month)
-    name = f"register-{section.name}-{calendar.month_abbr[m]}-{y}"
-    return sheets.download(header, rows, name, format, f"{calendar.month_abbr[m]} {y}")
-
-
-async def _audit_register(db: TenantDB, section: Section, month: str) -> None:
-    from app.modules.audit.writer import audit
-
-    await audit(
+    await audit_download(
         db,
-        "attendance.register.downloaded",
+        "attendance.register",
+        fmt=format,
         target_type="section",
         target_id=section.id,
-        changes={"month": month},
+        rows=len(rows),
+        school_id=section.school_id,
+        month=month,
     )
+    name = f"register-{section.name}-{calendar.month_abbr[m]}-{y}"
+    return sheets.download(header, rows, name, format, f"{calendar.month_abbr[m]} {y}")

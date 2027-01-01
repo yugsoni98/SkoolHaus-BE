@@ -131,6 +131,26 @@ async def create_plan(
     )
     db.add(plan)
     await db.flush()
+    await audit(
+        db,
+        "exams.plan.created",
+        target_type="assessment_plan",
+        target_id=plan.id,
+        school_id=plan.school_id,
+        changes={
+            "name": name,
+            "class_id": str(cls.id),
+            "year_id": str(year.id),
+            "scale_id": str(scale.id),
+            "pass_percent": str(pass_percent),
+            "pass_each_kind": pass_each_kind,
+            "supplementary_max": supplementary_max,
+            "components": [
+                {k: str(c[k]) for k in ("code", "kind", "max_marks", "weight")} for c in components
+            ],
+            "best_of": best_of,
+        },
+    )
     for i, c in enumerate(components):
         db.add(
             AssessmentComponent(
@@ -342,6 +362,7 @@ async def save_marks(
     rows: list[dict[str, Any]],
     on: date,
     actor_id: uuid.UUID | None,
+    via: str = "form",
 ) -> int:
     if sheet.status != "open":
         raise Conflict(
@@ -377,6 +398,24 @@ async def save_marks(
             }
         )
     if values:
+        before = {
+            e.student_id: e
+            for e in (
+                await db.execute(
+                    select(MarkEntry).where(
+                        MarkEntry.sheet_id == sheet.id,
+                        MarkEntry.student_id.in_([v["student_id"] for v in values]),
+                    )
+                )
+            ).scalars()
+        }
+        changed = []
+        for v in values:
+            old = before.get(v["student_id"])
+            was = _mark_value(old.marks, old.absent, old.exempt, old.remark) if old else None
+            now = _mark_value(v["marks"], v["absent"], v["exempt"], v["remark"])
+            if was != now:
+                changed.append({"student_id": str(v["student_id"]), "from": was, "to": now})
         ins = insert(MarkEntry).values(values)
         await db.execute(
             ins.on_conflict_do_update(
@@ -387,7 +426,34 @@ async def save_marks(
                 },
             )
         )
+        await audit(
+            db,
+            "exams.marks.saved",
+            target_type="mark_sheet",
+            target_id=sheet.id,
+            school_id=sheet.school_id,
+            changes={
+                "via": via,
+                "component": comp.code,
+                "section_id": str(section.id),
+                "subject_id": str(sheet.subject_id),
+                "rows": len(values),
+                "changed": changed,
+            },
+        )
     return len(values)
+
+
+def _mark_value(
+    marks: Decimal | None, absent: bool, exempt: bool, remark: str | None
+) -> dict[str, Any]:
+    """One pupil's entry as the audit log keeps it."""
+    return {
+        "marks": None if marks is None else f"{Decimal(marks).normalize():f}",
+        "absent": bool(absent),
+        "exempt": bool(exempt),
+        "remark": remark,
+    }
 
 
 async def submit(
@@ -410,6 +476,14 @@ async def submit(
             details={"missing": len(ids - have)},
         )
     sheet.status, sheet.submitted_by, sheet.submitted_at = "submitted", actor_id, datetime.now(UTC)
+    await audit(
+        db,
+        "exams.sheet.submitted",
+        target_type="mark_sheet",
+        target_id=sheet.id,
+        school_id=sheet.school_id,
+        changes={"from": "open", "to": "submitted", "pupils": len(ids)},
+    )
     return sheet
 
 
@@ -778,11 +852,38 @@ async def put_hpc(
         author_id=actor_id,
         created_by=actor_id,
     )
+    old = (
+        await db.execute(
+            select(HpcEntry).where(
+                HpcEntry.student_id == student.id,
+                HpcEntry.year_id == year_id,
+                HpcEntry.term == term,
+                HpcEntry.goal == goal,
+                HpcEntry.source == source,
+            )
+        )
+    ).scalar_one_or_none()
+    was = {"level": old.level, "note": old.note} if old else None
     await db.execute(
         ins.on_conflict_do_update(
             index_elements=["student_id", "year_id", "term", "goal", "source"],
             set_={"level": level, "note": note, "author_id": actor_id, "updated_by": actor_id},
         )
+    )
+    await audit(
+        db,
+        "exams.hpc.saved",
+        target_type="student",
+        target_id=student.id,
+        school_id=student.school_id,
+        changes={
+            "year_id": str(year_id),
+            "term": term,
+            "goal": goal,
+            "source": source,
+            "from": was,
+            "to": {"level": level, "note": note},
+        },
     )
 
 

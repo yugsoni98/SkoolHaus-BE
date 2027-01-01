@@ -1,5 +1,6 @@
 """Application settings, read once from the environment."""
 
+import hashlib
 from functools import lru_cache
 from typing import Literal
 
@@ -67,9 +68,18 @@ class Settings(BaseSettings):
     totp_encryption_key: str = ""  # authenticator secrets
     # People (B3)
     identity_encryption_key: str = ""  # Aadhaar, gateway and message provider secrets
+    # Audit: the key for fingerprints of sensitive values in the audit log (HMAC-SHA256).
+    # Required outside local and test; changing it means old fingerprints no longer match.
+    audit_hash_key: str = ""
     files_dir: str = ".files"  # local object storage in development
     files_max_bytes: int = 5 * 1024 * 1024
     file_link_seconds: int = 300
+
+    def audit_key(self) -> bytes:
+        """AUDIT_HASH_KEY; local and test runs without one use a key made from SECRET_KEY."""
+        if self.audit_hash_key:
+            return self.audit_hash_key.encode()
+        return hashlib.sha256(b"audit-fingerprint|" + self.secret_key.encode()).digest()
 
     @property
     def is_deployed(self) -> bool:
@@ -88,6 +98,8 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_PRIVATE_KEY_PEM must be set outside local and test")
             if self.otp_sender == "fake":
                 raise ValueError("the fake OTP sender may only be used in local or test")
+            if len(self.audit_hash_key) < 32:
+                raise ValueError("AUDIT_HASH_KEY must be a secret of at least 32 characters")
             if not self.log_json:
                 self.log_json = True
         if self.app_env == "production" and not self.platform_ops_ip_allowlist:

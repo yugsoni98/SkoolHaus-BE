@@ -22,7 +22,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
 from app.core.db.session import unit_of_work
@@ -284,3 +284,29 @@ async def activity(
     async with unit_of_work() as db:
         await _operator(db, claims)
         return {"items": await console.events(db, org_id, limit)}
+
+
+@router.get("/security-log")
+async def security_log(
+    claims: Operator,
+    kind: str | None = Query(None, max_length=40),
+    since: datetime | None = None,
+    until: datetime | None = None,
+    cursor: str | None = None,
+    limit: int = Query(100, ge=1, le=500),
+) -> dict[str, Any]:
+    """Failed sign-ins for unknown people and the team's own sign-ins, for the console's
+    Activity view. Reading it is recorded in the team's activity log."""
+    async with unit_of_work() as db:
+        op = await _operator(db, claims)
+        out = await console.security_log(
+            db, kind=kind, since=since, until=until, cursor=cursor, limit=limit
+        )
+        await console.record(
+            db,
+            op,
+            "platform.security_log.viewed",
+            details={"kind": kind, "rows": len(out["items"])},
+            in_org_log=False,
+        )
+        return out

@@ -14,6 +14,7 @@ from app.core.http.errors import NotFound, ValidationFailed
 from app.core.http.pagination import page_from_rows, paginate
 from app.modules.academic.models import AcademicYear
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
+from app.modules.audit.writer import audit, audit_download
 from app.modules.fees import (
     autopay,
     bank,
@@ -120,11 +121,21 @@ async def change_head(
     if h is None:
         raise NotFound(code="record.not_found")
     _school(actor, S_W, h.school_id)
+    was = {"name": h.name, "active": h.active}
     if body.name is not None:
         h.name = body.name
     if body.active is not None:
         h.active = body.active
     await db.flush()
+    now = {"name": h.name, "active": h.active}
+    await audit(
+        db,
+        "fees.head.changed",
+        target_type="fee_head",
+        target_id=h.id,
+        school_id=h.school_id,
+        changes={k: {"from": was[k], "to": now[k]} for k in was if was[k] != now[k]},
+    )
     return structures.head_out(h)
 
 
@@ -388,7 +399,17 @@ async def run_late_fees(
 ) -> dict[str, Any]:
     not_during_support(actor)
     _school(actor, I_G, school_id)
-    return {"invoices_changed": await invoices.apply_late_fees(db, school_id, on or date.today())}
+    day = on or date.today()
+    n = await invoices.apply_late_fees(db, school_id, day)
+    await audit(
+        db,
+        "fees.late_fees.run",
+        target_type="school",
+        target_id=school_id,
+        school_id=school_id,
+        changes={"on": day.isoformat(), "invoices_changed": n},
+    )
+    return {"invoices_changed": n}
 
 
 # Payments -----------------------------------------------------------------------------
@@ -477,6 +498,16 @@ async def get_payment(payment_id: uuid.UUID, actor: CurrentActor, db: TenantDB) 
 @router.get("/payments/{payment_id}/receipt.pdf", dependencies=[require(I_R)])
 async def receipt(payment_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> Response:
     pay = await _payment(db, actor, payment_id, I_R)
+    await audit_download(
+        db,
+        "fees.receipt",
+        fmt="pdf",
+        target_type="payment",
+        target_id=pay.id,
+        school_id=pay.school_id,
+        receipt_number=pay.receipt_number,
+        student_id=pay.student_id,
+    )
     return Response(
         await payments.receipt_pdf(db, pay),
         media_type="application/pdf",
@@ -637,7 +668,22 @@ async def carry_forward(
     if old is None or new is None:
         raise NotFound(code="record.not_found")
     _school(actor, I_G, old.school_id)
-    return await yearend.carry_forward(db, old, new, dry_run)
+    out = await yearend.carry_forward(db, old, new, dry_run)
+    if dry_run:
+        await audit(
+            db,
+            "fees.carry_forward.previewed",
+            target_type="academic_year",
+            target_id=old.id,
+            school_id=old.school_id,
+            changes={"to_year_id": str(new.id), **_counts(out)},
+        )
+    return out
+
+
+def _counts(out: dict[str, Any]) -> dict[str, Any]:
+    """The plain figures of a job's answer, for its audit row."""
+    return {k: v for k, v in out.items() if isinstance(v, int | float | str | bool)}
 
 
 @router.post("/reconcile", dependencies=[require(P_R)])
@@ -651,7 +697,16 @@ async def run_reconcile(
     async def settings_for(sid: uuid.UUID) -> FeesSettings:
         return await fees_settings(request, db, actor, sid)
 
-    return await reconcile.reconcile_school(db, school_id, on, settings_for)
+    out = await reconcile.reconcile_school(db, school_id, on, settings_for)
+    await audit(
+        db,
+        "fees.reconcile.run",
+        target_type="school",
+        target_id=school_id,
+        school_id=school_id,
+        changes={"on": on.isoformat(), **_counts(out)},
+    )
+    return out
 
 
 def _issue_out(r: ReconIssue) -> dict[str, Any]:
@@ -699,6 +754,18 @@ async def resolve_issue(
     row.resolution = body.resolution
     row.updated_by = actor.account_id
     await db.flush()
+    await audit(
+        db,
+        "fees.recon_issue.resolved",
+        target_type="recon_issue",
+        target_id=row.id,
+        school_id=row.school_id,
+        changes={
+            "kind": row.kind,
+            "on_date": row.on_date.isoformat(),
+            "resolution": row.resolution,
+        },
+    )
     return _issue_out(row)
 
 
@@ -710,7 +777,16 @@ async def match_bank_statement(
     nothing; cheques it finds are cleared one by one with the usual button."""
     _school(actor, I_R, school_id)
     raw = await request.body()
-    return await bank.match(db, school_id, raw)
+    out = await bank.match(db, school_id, raw)
+    await audit(
+        db,
+        "fees.bank_statement.matched",
+        target_type="school",
+        target_id=school_id,
+        school_id=school_id,
+        changes={"bytes": len(raw), **_counts(out)},
+    )
+    return out
 
 
 # UPI AutoPay ----------------------------------------------------------------------------
@@ -769,7 +845,16 @@ async def run_autopay(
     async def settings_for(sid: uuid.UUID) -> FeesSettings:
         return await fees_settings(request, db, actor, sid)
 
-    return await autopay.run(db, school_id, day, settings_for, dry_run)
+    out = await autopay.run(db, school_id, day, settings_for, dry_run)
+    await audit(
+        db,
+        "fees.autopay.run",
+        target_type="school",
+        target_id=school_id,
+        school_id=school_id,
+        changes={"on": day.isoformat(), "dry_run": dry_run, **_counts(out)},
+    )
+    return out
 
 
 # Reports --------------------------------------------------------------------------------
@@ -791,7 +876,10 @@ async def report_day_book(
 ) -> Response:
     _school(actor, R_R, school_id)
     day = on or date.today()
-    body, _ = await reports.day_book(db, school_id, day)
+    body, summary = await reports.day_book(db, school_id, day)
+    await audit_download(
+        db, "fees.day_book", fmt="csv", school_id=school_id, details=summary, on=day
+    )
     return _csv(body, f"day-book-{day.isoformat()}.csv")
 
 
@@ -802,7 +890,16 @@ async def report_collection(
     _school(actor, R_R, school_id)
     if end < start or (end - start).days > 400:
         raise ValidationFailed("Pick up to about a year, start first", code="fees.range")
-    body, _ = await reports.collection(db, school_id, start, end)
+    body, summary = await reports.collection(db, school_id, start, end)
+    await audit_download(
+        db,
+        "fees.collection",
+        fmt="csv",
+        school_id=school_id,
+        details=summary,
+        start=start,
+        end=end,
+    )
     return _csv(body, f"collection-{start.isoformat()}-to-{end.isoformat()}.csv")
 
 
@@ -817,7 +914,16 @@ async def report_defaulters(
     _school(actor, R_R, school_id)
     day = as_of or date.today()
     with_phone = actor.has("people.guardian.read")
-    body, _ = await reports.defaulters(db, school_id, day, max(min_days, 0), with_phone)
+    body, summary = await reports.defaulters(db, school_id, day, max(min_days, 0), with_phone)
+    await audit_download(
+        db,
+        "fees.defaulters",
+        fmt="csv",
+        school_id=school_id,
+        details={**summary, "with_phone": with_phone},
+        as_of=day,
+        min_days=min_days,
+    )
     return _csv(body, f"defaulters-{day.isoformat()}.csv")
 
 
@@ -827,5 +933,14 @@ async def report_rte(year_id: uuid.UUID, actor: CurrentActor, db: TenantDB) -> R
     if year is None:
         raise NotFound(code="record.not_found")
     _school(actor, R_R, year.school_id)
-    body, _ = await reports.rte_claim(db, year)
+    body, summary = await reports.rte_claim(db, year)
+    await audit_download(
+        db,
+        "fees.rte_claim",
+        fmt="csv",
+        target_type="academic_year",
+        target_id=year.id,
+        school_id=year.school_id,
+        details=summary,
+    )
     return _csv(body, f"rte-claim-{year.name}.csv")

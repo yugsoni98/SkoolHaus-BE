@@ -74,6 +74,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ],
         expose_headers=["X-Request-Id", "ETag", "Content-Disposition"],
     )
+    if "audit" in registry.by_key:
+        from app.modules.audit.safety_net import AuditSafetyNet
+
+        app.add_middleware(AuditSafetyNet)
     app.add_middleware(RequestContextMiddleware, hsts=settings.is_deployed)
     install_error_handlers(app)
     health.register_check("database", check_database)

@@ -23,10 +23,16 @@ from app.modules.academic.models import (
     SubjectGroup,
 )
 from app.modules.academic.years import require_open
-from app.modules.audit.writer import audit
+from app.modules.audit.writer import audit, diff, sensitive_names
 from app.modules.identity.models import Person
 from app.modules.people.models import ElectiveChoice, Enrolment, Student
-from app.modules.people.schemas import EnrolmentIn, EnrolmentPatch, StudentIn, StudentPatch
+from app.modules.people.schemas import (
+    EnrolmentIn,
+    EnrolmentPatch,
+    StudentIn,
+    StudentOut,
+    StudentPatch,
+)
 from app.modules.people.settings import PeopleSettings
 from app.modules.platform.lists import GRADE_ORDER
 from app.modules.platform.models import School
@@ -271,7 +277,8 @@ async def update(
 ) -> Student:
     person = await db.get(Person, student.person_id)
     assert person is not None
-    changes: dict[str, Any] = {}
+    before: dict[str, Any] = {}
+    after: dict[str, Any] = {}
     if body.birth_date and body.birth_date != person.birth_date:
         current = await current_enrolment(db, student.id)
         if current is not None:
@@ -289,30 +296,44 @@ async def update(
                     "reason, because the board's records must match",
                     code="people.dob_reason",
                 )
-        changes["birth_date"] = [str(person.birth_date), str(body.birth_date)]
+        before["birth_date"], after["birth_date"] = person.birth_date, body.birth_date
         person.birth_date = body.birth_date
     for f in ("first_name", "middle_name", "last_name", "gender"):
         v = getattr(body, f)
         if v is not None and v != getattr(person, f):
-            changes[f] = "changed"
+            before[f], after[f] = getattr(person, f), v
             setattr(person, f, v)
     for f in PROFILE_FIELDS:
         v = getattr(body, f)
         if v is not None and v != getattr(student, f):
-            changes[f] = "changed"  # values stay out of the log; some are sensitive
+            before[f], after[f] = getattr(student, f), v
             setattr(student, f, v)
     person.updated_by = student.updated_by = actor_id
     student.search_text = search_text(person, student)
     await db.flush()
+    # Ordinary fields keep their old and new values; health, social category and the like
+    # keep only that they changed, with keyed fingerprints.
+    changes = diff(before, after, sensitive_names(StudentOut))
     if changes:
         await audit(
             db,
             "people.student.updated",
             target_type="student",
             target_id=student.id,
+            school_id=student.school_id,
             changes={**changes, "reason": body.reason},
         )
     return student
+
+
+def _old_aadhaar(student: Student) -> str | None:
+    """The stored number, only to fingerprint it for the audit log."""
+    if not student.aadhaar_enc:
+        return None
+    try:
+        return decrypt_field(student.aadhaar_enc)
+    except Exception:  # an unreadable old value still lets a new one be set
+        return "unreadable"
 
 
 async def set_identity(
@@ -325,8 +346,16 @@ async def set_identity(
     apaar_id: str | None,
 ) -> Student:
     changed = []
+    old_aadhaar = new_aadhaar = _old_aadhaar(student)
+    before = {
+        "aadhaar": old_aadhaar,
+        "name_as_aadhaar": student.name_as_aadhaar,
+        "pen": student.pen,
+        "apaar_id": student.apaar_id,
+    }
     if clear:
         student.aadhaar_enc = student.aadhaar_last4 = None
+        new_aadhaar = None
         changed.append("aadhaar_removed")
     elif aadhaar is not None:
         try:
@@ -335,6 +364,7 @@ async def set_identity(
             raise ValidationFailed(str(exc), code="people.aadhaar_invalid") from exc
         student.aadhaar_enc = encrypt_field(digits)
         student.aadhaar_last4 = digits[-4:]
+        new_aadhaar = digits
         changed.append("aadhaar")
     if name_as_aadhaar is not None:
         student.name_as_aadhaar = name_as_aadhaar
@@ -345,6 +375,12 @@ async def set_identity(
     if apaar_id is not None:
         student.apaar_id = apaar_id
         changed.append("apaar_id")
+    after = {
+        "aadhaar": new_aadhaar,
+        "name_as_aadhaar": student.name_as_aadhaar,
+        "pen": student.pen,
+        "apaar_id": student.apaar_id,
+    }
     try:
         await db.flush()
     except IntegrityError as exc:
@@ -357,7 +393,8 @@ async def set_identity(
         "people.student.identity_changed",
         target_type="student",
         target_id=student.id,
-        changes={"fields": changed},
+        school_id=student.school_id,
+        changes={"fields": changed, **diff(before, after, sensitive_names(StudentOut))},
     )
     return student
 

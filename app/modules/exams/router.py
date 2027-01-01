@@ -16,7 +16,7 @@ from app.core.http.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.modules.academic.models import AcademicYear, SchoolClass, Section
 from app.modules.access.actor import Actor, CurrentActor, not_during_support, require
 from app.modules.attendance.sheet import today
-from app.modules.audit.writer import audit
+from app.modules.audit.writer import audit, audit_download
 from app.modules.exams import engine, service
 from app.modules.exams.models import (
     AssessmentComponent,
@@ -137,6 +137,14 @@ async def add_scale(body: ScaleIn, actor: CurrentActor, db: TenantDB) -> dict[st
     )
     db.add(s)
     await db.flush()
+    await audit(
+        db,
+        "exams.scale.created",
+        target_type="grade_scale",
+        target_id=s.id,
+        school_id=body.school_id,
+        changes={"name": body.name, "bands": bands},
+    )
     return service.scale_out(s)
 
 
@@ -167,6 +175,7 @@ async def edit_scale(
     published results, so a printed report card never disagrees with the system."""
     not_during_support(actor)
     s = await _scale(db, actor, scale_id)
+    was = {"name": s.name, "bands": s.bands}
     if body.bands is not None:
         bands = [
             {"grade": b.grade, "from": b.from_, "to": b.to, "remark": b.remark} for b in body.bands
@@ -189,7 +198,15 @@ async def edit_scale(
         s.name = body.name
     s.updated_by = actor.account_id
     await db.flush()
-    await audit(db, "exams.scale.changed", target_type="grade_scale", target_id=s.id)
+    now = {"name": s.name, "bands": s.bands}
+    await audit(
+        db,
+        "exams.scale.changed",
+        target_type="grade_scale",
+        target_id=s.id,
+        school_id=s.school_id,
+        changes={k: {"from": was[k], "to": now[k]} for k in was if was[k] != now[k]},
+    )
     return service.scale_out(s)
 
 
@@ -371,6 +388,17 @@ async def download_sheet(
             ]
         )
     header = [*SHEET_HEADER[:3], f"marks (out of {_n(comp.max_marks)})", *SHEET_HEADER[4:]]
+    await audit_download(
+        db,
+        "exams.mark_sheet",
+        fmt=format,
+        target_type="mark_sheet",
+        target_id=sheet.id,
+        rows=len(rows),
+        school_id=sheet.school_id,
+        section_id=section.id,
+        subject_id=sheet.subject_id,
+    )
     return sheets.download(header, rows, f"marks-{comp.code}-{section.name}", format, comp.code)
 
 
@@ -453,9 +481,17 @@ async def upload_sheet(
         )
     out: dict[str, Any] = {"rows": len(marks), "errors": errors[:200], "saved": 0}
     if errors or check_only or not marks:
+        await audit(
+            db,
+            "exams.marks.upload_checked",
+            target_type="mark_sheet",
+            target_id=sheet.id,
+            school_id=sheet.school_id,
+            changes={"rows": len(marks), "problems": len(errors), "check_only": check_only},
+        )
         return out
     out["saved"] = await service.save_marks(
-        db, sheet, comp, section, marks, today(), actor.account_id
+        db, sheet, comp, section, marks, today(), actor.account_id, via="upload"
     )
     return out
 
@@ -549,7 +585,16 @@ async def compute(
     ]
     if not sections:
         raise NotFound(code="record.not_found")
-    return {"counts": await service.compute(db, plan, sections, today())}
+    counts = await service.compute(db, plan, sections, today())
+    await audit(
+        db,
+        "exams.results.computed",
+        target_type="assessment_plan",
+        target_id=plan.id,
+        school_id=plan.school_id,
+        changes={"sections": [str(s.id) for s in sections], "counts": counts},
+    )
+    return {"counts": counts}
 
 
 @router.get("/plans/{plan_id}/results", dependencies=[require(READ)])
@@ -588,7 +633,17 @@ async def set_remark(
     ).scalar_one_or_none()
     if r is None or not actor.scope_for(APPROVE).covers_section(plan.school_id, r.section_id):
         raise NotFound(code="record.not_found")
+    was = r.remark
     r.remark = body.remark
+    if was != r.remark:
+        await audit(
+            db,
+            "exams.remark.changed",
+            target_type="student",
+            target_id=student_id,
+            school_id=plan.school_id,
+            changes={"plan_id": str(plan.id), "remark": {"from": was, "to": r.remark}},
+        )
     return service.result_out(r) | {"remark": r.remark}
 
 
@@ -736,6 +791,15 @@ async def report_card(
     ).scalar_one_or_none()
     if r is None or not actor.scope_for(READ).covers_section(plan.school_id, r.section_id):
         raise NotFound(code="record.not_found")
+    await audit_download(
+        db,
+        "exams.report_card",
+        fmt="pdf",
+        target_type="student",
+        target_id=student_id,
+        school_id=plan.school_id,
+        plan_id=plan.id,
+    )
     return Response(
         await service.report_card(db, plan, r),
         media_type="application/pdf",
@@ -753,6 +817,16 @@ async def export(
 ) -> Response:
     plan = await _plan(db, actor, plan_id, PUBLISH)
     header, rows = await service.export_table(db, plan, board)
+    await audit_download(
+        db,
+        "exams.board_export",
+        fmt=format,
+        target_type="assessment_plan",
+        target_id=plan.id,
+        rows=len(rows),
+        school_id=plan.school_id,
+        board=board,
+    )
     return sheets.download(header, rows, f"marks-{board}", format, board.upper())
 
 
