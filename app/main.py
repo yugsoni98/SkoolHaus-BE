@@ -10,7 +10,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.core.config import Settings, get_settings
 from app.core.db.engine import check_database, check_migrations_at_head
-from app.core.http import health
+from app.core.http import health, metrics
 from app.core.http.errors import install_error_handlers
 from app.core.http.etag import ETagMiddleware
 from app.core.http.middleware import RequestContextMiddleware
@@ -86,6 +86,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     health.register_check("migrations", check_migrations_at_head)
     health.register_check("redis", check_redis)
     app.include_router(health.router)
+    app.include_router(metrics.router)
     app.state.registry = registry
     registry.mount(app)
     from app.core.http.guards import check_routes

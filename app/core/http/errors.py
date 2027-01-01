@@ -115,7 +115,16 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
-        log.error("unhandled_error", error_type=type(exc).__name__, path=request.url.path)
+        from app.core.http.middleware import route_template
+        from app.core.telemetry import report_exception
+
+        log.error(
+            "unhandled_error",
+            error_type=type(exc).__name__,
+            route=route_template(request.scope) or request.url.path,
+            exc_info=exc,
+        )
+        report_exception(exc)
         return JSONResponse(
             error_body("server.error", "Something went wrong", {}, request), status_code=500
         )

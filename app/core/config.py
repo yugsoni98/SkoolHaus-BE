@@ -34,7 +34,10 @@ class Settings(BaseSettings):
     log_json: bool = False
     otel_enabled: bool = False
     otel_exporter_otlp_endpoint: str = ""
-    sentry_dsn: str = ""
+    sentry_dsn: str = ""  # error tracking; off when empty
+    # /metrics on a live system: a bearer token for the scraper, or the scraper's network.
+    metrics_token: str = ""
+    metrics_allow_ips: list[str] = []
     enabled_modules: list[str] = [
         "system",
         "platform",
