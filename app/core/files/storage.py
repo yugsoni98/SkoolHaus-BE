@@ -15,6 +15,7 @@ import hmac
 import time
 import uuid
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -26,6 +27,10 @@ from app.core.files.models import FileObject
 from app.core.http.errors import NotFound, ValidationFailed
 
 ALLOWED = ("application/pdf", "image/jpeg", "image/png", "image/webp")
+# Files background jobs make and read are kept under their own folder of the organisation,
+# so the nightly clean-up can find bytes whose row is gone.
+JOB_OUTPUT = "jobs/out"
+JOB_INPUT = "jobs/in"
 
 
 def sniff(data: bytes) -> str | None:
@@ -52,6 +57,8 @@ class Backend(Protocol):
 
     async def delete(self, key: str) -> None: ...
 
+    async def listing(self, prefix: str) -> list[tuple[str, float]]: ...
+
 
 def _write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,6 +69,15 @@ def _read(path: Path) -> bytes:
     if not path.is_file():
         raise NotFound(code="file.not_found")
     return path.read_bytes()
+
+
+def _walk(root: Path, prefix: str) -> list[tuple[str, float]]:
+    base = root / prefix
+    if not base.is_dir():
+        return []
+    return [
+        (p.relative_to(root).as_posix(), p.stat().st_mtime) for p in base.rglob("*") if p.is_file()
+    ]
 
 
 class LocalBackend:
@@ -76,6 +92,9 @@ class LocalBackend:
 
     async def delete(self, key: str) -> None:
         await asyncio.to_thread((self.root / key).unlink, missing_ok=True)
+
+    async def listing(self, prefix: str) -> list[tuple[str, float]]:
+        return await asyncio.to_thread(_walk, self.root, prefix)
 
 
 def _boto3_client(s: Settings) -> Any:
@@ -134,6 +153,20 @@ class S3Backend:
     async def delete(self, key: str) -> None:
         # S3 answers a delete of a missing key with success, so a retry is harmless.
         await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=self._key(key))
+
+    async def listing(self, prefix: str) -> list[tuple[str, float]]:
+        cut = len(self._key(""))
+
+        def walk() -> list[tuple[str, float]]:
+            found: list[tuple[str, float]] = []
+            pages = self.client.get_paginator("list_objects_v2")
+            for page in pages.paginate(Bucket=self.bucket, Prefix=self._key(prefix)):
+                for obj in page.get("Contents", []):
+                    moment: datetime = obj["LastModified"]
+                    found.append((str(obj["Key"])[cut:], moment.timestamp()))
+            return found
+
+        return await asyncio.to_thread(walk)
 
 
 _s3: tuple[tuple[Any, ...], S3Backend] | None = None
@@ -204,10 +237,12 @@ async def save_generated(
     name: str,
     content_type: str,
     actor_id: uuid.UUID | None,
+    folder: str = "",
 ) -> FileObject:
-    """A file SkoolHaus made itself, such as an export. Never used for uploads."""
+    """A file SkoolHaus made itself, such as an export. Never used for uploads. A background
+    job's files go in a folder of their own (JOB_OUTPUT, JOB_INPUT)."""
     file_id = uuid7()
-    key = f"{org_id}/{file_id}"
+    key = f"{org_id}/{folder}/{file_id}" if folder else f"{org_id}/{file_id}"
     await backend().put(key, data, content_type)
     row = FileObject(
         id=file_id,
@@ -243,7 +278,7 @@ async def save_job_input(
             f"Files can be up to {limit // (1024 * 1024)} MB", code="file.too_large"
         )
     return await save_generated(
-        db, org_id, school_id, data, name, "application/octet-stream", actor_id
+        db, org_id, school_id, data, name, "application/octet-stream", actor_id, JOB_INPUT
     )
 
 
@@ -257,6 +292,11 @@ async def delete_keys(keys: list[str]) -> None:
     b = backend()
     for key in keys:
         await b.delete(key)
+
+
+async def list_keys(prefix: str) -> list[tuple[str, float]]:
+    """Stored keys under a prefix, each with when it was written (seconds since 1970)."""
+    return await backend().listing(prefix)
 
 
 def _sig(payload: str) -> str:

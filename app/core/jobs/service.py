@@ -90,6 +90,8 @@ def out(job: Job, file_url: str | None = None) -> dict[str, Any]:
         "result": None if failed else job.result,
         "error": error,
         "file_url": file_url,
+        # The job's file was cleared away after the school's keeping time (or never came).
+        "file_expired": bool((job.result or {}).get("file_expired")) and not failed,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "started_at": job.started_at.isoformat() if job.started_at else None,
         "finished_at": job.finished_at.isoformat() if job.finished_at else None,

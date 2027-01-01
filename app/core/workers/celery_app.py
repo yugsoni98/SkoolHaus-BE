@@ -41,6 +41,11 @@ celery_app.conf.update(
         "fees-late-fees": {"task": "fees.late_fees", "schedule": crontab(hour=20, minute=0)},
         "fees-reconcile": {"task": "fees.reconcile", "schedule": crontab(hour=21, minute=0)},
         "comms-jobs": {"task": "comms.jobs", "schedule": 300.0},
+        # 03:30 in India
+        "jobs-clear-files": {
+            "task": "core.clear_job_files",
+            "schedule": crontab(hour=22, minute=0),
+        },
         # 10:00 in India
         "comms-fee-reminders": {
             "task": "comms.fee_reminders",
@@ -116,6 +121,16 @@ def _load_handlers() -> None:
     from app.core.modules.registry import ModuleRegistry, discover
 
     ModuleRegistry(discover(settings.enabled_modules)).load_handlers()
+
+
+@celery_app.task(name="core.clear_job_files")  # type: ignore[untyped-decorator]
+def clear_job_files() -> dict[str, int]:
+    """Files background jobs made, past the school's keeping time, and what a crash left."""
+    from app.core.jobs.cleanup import sweep
+    from app.core.modules.registry import ModuleRegistry, discover
+
+    registry = ModuleRegistry(discover(settings.enabled_modules))
+    return run_async(lambda sessions: sweep(sessions, registry))
 
 
 @celery_app.task(name="audit.add_partitions")  # type: ignore[untyped-decorator]
