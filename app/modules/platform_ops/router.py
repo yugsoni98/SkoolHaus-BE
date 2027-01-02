@@ -164,7 +164,7 @@ class SchoolIn(BaseModel):
 
 class OwnerIn(BaseModel):
     first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
-    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
+    last_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=100)
     email: str | None = Field(default=None, max_length=254)
     phone: str | None = Field(default=None, max_length=20)
 
@@ -254,7 +254,7 @@ async def switch_module(
 
 class StatusIn(BaseModel):
     reason: str = Field(min_length=10, max_length=500)
-    confirm_name: Annotated[str | None, CleanOrNone, Field(max_length=150)] = None
+    confirm_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=150)
 
 
 @router.post("/organisations/{org_id}/{move}")

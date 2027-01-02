@@ -164,7 +164,9 @@ async def check(
             code="people.import_header",
         )
     sheet_rows = list(reader)
-    if not any(any((v or "").strip() for v in r.values() if isinstance(v, str)) for r in sheet_rows):
+    if not any(
+        any((v or "").strip() for v in r.values() if isinstance(v, str)) for r in sheet_rows
+    ):
         raise ValidationFailed(
             "The sheet has its headings but no pupils under them", code="people.import_empty"
         )

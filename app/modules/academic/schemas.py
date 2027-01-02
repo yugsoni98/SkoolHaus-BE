@@ -10,7 +10,7 @@ from app.modules.platform.profile import translatable
 
 class YearIn(BaseModel):
     school_id: uuid.UUID
-    name: Annotated[str | None, CleanOrNone, Field(max_length=20)] = None
+    name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=20)
     start_date: date | None = None
     end_date: date | None = None
     board: Literal["cbse", "cisce", "state", "ib", "cambridge", "nios", "other"] | None = None
@@ -19,7 +19,7 @@ class YearIn(BaseModel):
 
 
 class YearPatch(BaseModel):
-    name: Annotated[str | None, CleanOrNone, Field(max_length=20)] = None
+    name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=20)
     start_date: date | None = None
     end_date: date | None = None
 
@@ -316,6 +316,6 @@ class RolloverIn(BaseModel):
     dry_run: bool = True
     start_date: date | None = None
     end_date: date | None = None
-    name: Annotated[str | None, CleanOrNone, Field(max_length=20)] = None
+    name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=20)
     copy_teachers: bool = True
     skip_section_ids: list[uuid.UUID] = []

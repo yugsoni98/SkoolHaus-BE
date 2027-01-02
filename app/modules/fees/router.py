@@ -574,7 +574,7 @@ class PaymentIn(BaseModel):
     amount: int = Field(gt=0, le=10**11)
     method: Literal["cash", "cheque", "upi", "card"]
     reference: str | None = Field(default=None, max_length=80)
-    payer_name: Annotated[str | None, CleanOrNone, Field(max_length=150)] = None
+    payer_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=150)
     received_on: date | None = None
     whole_family: bool = False
 

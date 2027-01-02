@@ -76,7 +76,7 @@ class BellIn(BaseModel):
 
 
 class BellPatch(BaseModel):
-    name: Annotated[str | None, Clean, Field(min_length=1, max_length=60)] = None
+    name: Annotated[str | None, Clean] = Field(default=None, min_length=1, max_length=60)
     half_days: list[int] = Field(default=[], max_length=7)
     half_day_periods: list[dict[str, Any]] = Field(default=[], max_length=24)
 
@@ -248,7 +248,7 @@ async def list_rooms(school_id: uuid.UUID, actor: CurrentActor, db: TenantDB) ->
 
 
 class RoomPatch(BaseModel):
-    name: Annotated[str | None, Clean, Field(min_length=1, max_length=80)] = None
+    name: Annotated[str | None, Clean] = Field(default=None, min_length=1, max_length=80)
     kind: Literal["classroom", "lab", "computer", "library", "hall", "ground"] | None = None
     capacity: int | None = Field(default=None, ge=1, le=2000)
     active: bool | None = None

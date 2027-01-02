@@ -70,8 +70,8 @@ class ExistingCheck(BaseModel):
 class StudentIn(StudentProfile):
     school_id: uuid.UUID
     first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
-    middle_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
-    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
+    middle_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=100)
+    last_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=100)
     birth_date: date
     gender: Gender
     admission_date: date | None = None
@@ -85,7 +85,7 @@ class StudentIn(StudentProfile):
 class MatchIn(ExistingCheck):
     school_id: uuid.UUID
     first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
-    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
+    last_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=100)
     birth_date: date | None = None
 
 
@@ -95,9 +95,9 @@ class ReadmitIn(BaseModel):
 
 
 class StudentPatch(StudentProfile):
-    first_name: Annotated[str | None, Clean, Field(min_length=1, max_length=100)] = None
-    middle_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
-    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
+    first_name: Annotated[str | None, Clean] = Field(default=None, min_length=1, max_length=100)
+    middle_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=100)
+    last_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=100)
     birth_date: date | None = None
     gender: Gender | None = None
     reason: str | None = Field(default=None, min_length=10, max_length=300)
@@ -199,7 +199,7 @@ Income = Literal["below_1l", "1l_3l", "3l_5l", "5l_10l", "above_10l"]
 
 class GuardianIn(BaseModel):
     first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
-    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
+    last_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=100)
     phones: list[str] = Field(default=[], max_length=3)
     email: str | None = Field(default=None, max_length=254)
     occupation: str | None = Field(default=None, max_length=100)
@@ -210,8 +210,8 @@ class GuardianIn(BaseModel):
 
 
 class GuardianPatch(BaseModel):
-    first_name: Annotated[str | None, Clean, Field(min_length=1, max_length=100)] = None
-    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
+    first_name: Annotated[str | None, Clean] = Field(default=None, min_length=1, max_length=100)
+    last_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=100)
     phones: list[str] | None = Field(default=None, max_length=3)
     email: str | None = Field(default=None, max_length=254)
     occupation: str | None = Field(default=None, max_length=100)

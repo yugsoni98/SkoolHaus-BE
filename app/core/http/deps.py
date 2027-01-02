@@ -38,4 +38,9 @@ async def get_tenant_db(ctx: Tenant) -> AsyncIterator[AsyncSession]:
             yield session
 
 
-TenantDB = Annotated[AsyncSession, Depends(get_tenant_db)]
+# scope="function": the unit of work commits when the route returns, before the answer is
+# sent. With FastAPI's default ("request") it committed after the answer had gone, so a
+# client's next request could miss what the last one saved (a structure approved a moment
+# ago not found; invoices generated for nobody), and a commit that failed left the client
+# told it had succeeded.
+TenantDB = Annotated[AsyncSession, Depends(get_tenant_db, scope="function")]

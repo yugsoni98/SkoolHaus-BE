@@ -186,7 +186,7 @@ async def add_scale(body: ScaleIn, actor: CurrentActor, db: TenantDB) -> dict[st
 
 
 class ScalePatch(BaseModel):
-    name: Annotated[str | None, Clean, Field(min_length=1, max_length=60)] = None
+    name: Annotated[str | None, Clean] = Field(default=None, min_length=1, max_length=60)
     bands: list[BandIn] | None = Field(default=None, min_length=1, max_length=20)
 
 

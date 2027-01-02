@@ -374,12 +374,12 @@ async def test_a_concession_approved_later_reaches_issued_invoices(client: Async
     )
     assert r.status_code == 200, r.text
     after = (await _account(client, owner, a["id"]))["invoices"]
-    # Q1 was paid in full, so it is done; Q2 (part paid), Q3 and Q4 take half the tuition
-    assert after[0]["concession"] == 0
-    assert [i["concession"] for i in after[1:]] == [TUI // 2] * 3
+    # Every quarter takes half the tuition, Q1 too though it was paid in full: what was paid
+    # for it beyond its new total is credit, which pays the next dues
+    assert [i["concession"] for i in after] == [TUI // 2] * 4
     assert after[1]["lines"][0]["concessions"] == ["SIB"]
     tb = await _balanced(setup)
-    assert tb["concession:SIB"] == 3 * TUI // 2
+    assert tb["concession:SIB"] == 4 * TUI // 2
     acc = await _account(client, owner, a["id"])
     assert acc["balance"] == sum(i["due"] for i in after)
 
@@ -426,10 +426,14 @@ async def test_a_concession_beyond_what_is_left_becomes_credit(client: AsyncClie
     after = (await _account(client, owner, a["id"]))["invoices"]
     q2 = after[1]
     assert q2["status"] == "paid"
-    # what Q2 was paid beyond its new total pays Q3 and Q4 (now transport only); the rest
-    # stays as credit
+    # Q1, paid in full, has its tuition taken off too, and what was paid for it comes back
+    # as credit (the school's choice: a concession after paying is credit, not nothing)
+    assert after[0]["status"] == "paid"
+    assert after[0]["concession"] == TUI
+    # what Q1 and Q2 were paid beyond their new totals pays Q3 and Q4 (now transport only);
+    # the rest stays as credit
     assert [(i["paid"], i["status"]) for i in after[2:]] == [(TRN - 1, "paid")] * 2
-    over = (TUI - 10_000) - 2 * (TRN - 1)
+    over = TUI + (TUI - 10_000) - 2 * (TRN - 1)
     assert (await _account(client, owner, a["id"]))["balance"] == -over
     await _balanced(setup)
 

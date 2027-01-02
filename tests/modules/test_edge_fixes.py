@@ -24,7 +24,7 @@ async def _account(client: AsyncClient, h: dict[str, str], sid: str) -> dict:  #
 
 
 async def test_a_cheque_cleared_six_times_at_once_counts_once(client: AsyncClient) -> None:
-    setup, owner, _year, a = await _billed(client)
+    _setup, owner, _year, a = await _billed(client)
     before = (await _account(client, owner, a["id"]))["balance"]
     cheque = await client.post(
         f"{F}/payments",

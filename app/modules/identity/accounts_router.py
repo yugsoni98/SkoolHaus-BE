@@ -35,7 +35,7 @@ class AccountOut(BaseModel):
 
 class InviteIn(BaseModel):
     first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
-    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
+    last_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=100)
     kind: Literal["staff", "guardian", "student"]
     phone: str | None = Field(default=None, max_length=20)
     email: str | None = Field(default=None, max_length=254)

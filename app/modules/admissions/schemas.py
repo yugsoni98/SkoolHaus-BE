@@ -17,7 +17,7 @@ class CycleIn(BaseModel):
 
 
 class CyclePatch(BaseModel):
-    name: Annotated[str | None, Clean, Field(min_length=3, max_length=80)] = None
+    name: Annotated[str | None, Clean] = Field(default=None, min_length=3, max_length=80)
     opens_on: date | None = None
     closes_on: date | None = None
     status: Literal["draft", "open", "closed"] | None = None
@@ -58,8 +58,8 @@ class EnquiryPatch(BaseModel):
 
 class ChildIn(BaseModel):
     first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
-    middle_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
-    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
+    middle_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=100)
+    last_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=100)
     birth_date: date
     gender: Gender
     previous_school: str | None = Field(default=None, max_length=150)
@@ -75,7 +75,7 @@ class ChildIn(BaseModel):
 class ApplicantGuardian(BaseModel):
     relation: Relation
     first_name: Annotated[str, Clean, Field(min_length=1, max_length=100)]
-    last_name: Annotated[str | None, CleanOrNone, Field(max_length=100)] = None
+    last_name: Annotated[str | None, CleanOrNone] = Field(default=None, max_length=100)
     phone: str | None = Field(default=None, max_length=20)
     email: str | None = Field(default=None, max_length=254)
     occupation: str | None = Field(default=None, max_length=100)

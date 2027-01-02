@@ -851,7 +851,7 @@ async def _rematch_punches(
 
 
 class DevicePatch(BaseModel):
-    name: Annotated[str | None, Clean, Field(min_length=1, max_length=80)] = None
+    name: Annotated[str | None, Clean] = Field(default=None, min_length=1, max_length=80)
     allowed_ip: str | None = Field(default=None, max_length=45)
     active: bool | None = None
 
