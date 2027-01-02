@@ -190,7 +190,17 @@ class InvoiceLine(IdMixin, SchoolScoped, Base):
 
 class Payment(IdMixin, TimestampMixin, ActorMixin, SchoolScoped, Base):
     __tablename__ = "payment"
-    __table_args__ = (UniqueConstraint("school_id", "receipt_number"),)
+    __table_args__ = (
+        UniqueConstraint("school_id", "receipt_number"),
+        # A reference already on a receipt is looked up each time one is taken (migration 0052).
+        Index(
+            "ix_payment_reference_key",
+            "school_id",
+            "method",
+            text("upper(trim(reference))"),
+            postgresql_where=text("reference IS NOT NULL"),
+        ),
+    )
 
     receipt_number: Mapped[str] = mapped_column(String(40))
     student_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("student.id"), index=True)

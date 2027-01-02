@@ -223,6 +223,7 @@ async def _refuse_repeated_reference(
     stmt = select(Payment).where(
         Payment.school_id == student.school_id,
         Payment.method == method,
+        Payment.reference.is_not(None),
         func.upper(func.trim(Payment.reference)) == ref.upper(),
         Payment.status.in_(_LIVE),
     )
